@@ -50,7 +50,7 @@
 </header>
 
 <div id="status">
-  <span id="statusText">待機中（長句先跳草稿 → 句尾精修覆寫）</span>
+  <span id="statusText">待機中（雙 Whisper 備援防限流版）</span>
   <span id="volMeter">人聲能量: 0</span>
 </div>
 
@@ -92,16 +92,16 @@
   let lastDraftTime = 0;
   let isDraftBusy = false;
   let currentCard = null;
-  let sentenceSeq = 0; // 句子序號，確保遲到的草稿絕對不會覆蓋掉已經完成的定稿
+  let sentenceSeq = 0;
   let wakeLock = null;
   let historyPairs = [];
   let cachedModels = null;
   let finalQueue = Promise.resolve();
 
   const SLICE_MS = 200;
-  const PAUSE_END_MS = 650;      // 停頓 0.65 秒判定整句結束
-  const DRAFT_INTERVAL = 2800;   // 講長句超過 2.8 秒，每隔 2.8 秒先跳出草稿預覽
-  const MAX_SENTENCE_MS = 10000; // 單句最長 10 秒自動結算定稿
+  const PAUSE_END_MS = 650;
+  const DRAFT_INTERVAL = 3200;   // 稍微拉長至 3.2 秒送一次草稿，更省聽寫額度
+  const MAX_SENTENCE_MS = 10000;
 
   clearBtn.onclick = () => { logDiv.innerHTML = ''; historyPairs = []; currentCard = null; };
 
@@ -126,7 +126,6 @@
 
     if (allFlash.length === 0) throw new Error('找不到可用的 Gemini Flash 模型');
 
-    // 分流：主力高精度模型給「句尾定稿」，高配額極速模型給「進行中草稿」
     const mainModel = allFlash.find(id => /2\.5-flash$/.test(id)) || allFlash.find(id => !/lite/.test(id)) || allFlash[0];
     const liteModel = allFlash.find(id => /flash-lite/.test(id)) || mainModel;
 
@@ -232,7 +231,6 @@
     return card;
   }
 
-  // 送出進行中草稿（不清空 activeSpeechChunks，讓音訊繼續累積到句尾）
   function triggerDraftUpdate(spokeDuration) {
     if (!headerChunk || activeSpeechChunks.length < 4 || isDraftBusy) return;
     const snapshotBlob = new Blob([headerChunk, ...activeSpeechChunks], { type: mimeType });
@@ -245,14 +243,12 @@
     processSentence(snapshotBlob, spokeDuration, false, currentCard, sentenceSeq);
   }
 
-  // 句尾結算定稿
   function finalizeSentence(spokeDuration) {
     if (!headerChunk || activeSpeechChunks.length === 0) return;
     const finalBlob = new Blob([headerChunk, ...activeSpeechChunks], { type: mimeType });
     const cardToFinalize = currentCard || createSentenceCard(false);
     if (!currentCard) cardToFinalize.style.display = 'none';
 
-    // 重置狀態準備接下一句，背景零空窗
     activeSpeechChunks = [];
     preRollBuffer = [];
     isSpeaking = false;
@@ -290,13 +286,10 @@
       const silentFor = now - silenceStart;
       const spokeFor = now - speechStart;
 
-      // 1. 講完停頓 0.65 秒或滿 10 秒 -> 送出最終精修版覆蓋
       if (silentFor > PAUSE_END_MS || spokeFor > MAX_SENTENCE_MS) {
         statusText.textContent = '句尾精修定稿中...';
         finalizeSentence(spokeFor);
-      }
-      // 2. 講長句超過 2.8 秒還沒停 -> 先跳出草稿預覽
-      else if (now - lastDraftTime > DRAFT_INTERVAL && !isDraftBusy) {
+      } else if (now - lastDraftTime > DRAFT_INTERVAL && !isDraftBusy) {
         lastDraftTime = now;
         statusText.textContent = '長句即時預覽中...';
         triggerDraftUpdate(spokeFor);
@@ -319,9 +312,42 @@
     return false;
   }
 
+  // 雙 Whisper 模型分流 + 遇限流自動秒切備援（每分鐘上限從 20 次提升至 40 次）
+  async function transcribeWithGroqFallback(gKey, blob, isFinal) {
+    const filename = mimeType.includes('mp4') ? 'audio.mp4' : 'audio.webm';
+    // 草稿優先用 turbo，定稿優先用 large-v3；任一個撞到每分鐘 20 次上限立刻秒切另一個
+    const sttModels = isFinal
+      ? ['whisper-large-v3', 'whisper-large-v3-turbo']
+      : ['whisper-large-v3-turbo', 'whisper-large-v3'];
+
+    let lastErr = '';
+    for (const model of sttModels) {
+      const formData = new FormData();
+      formData.append('file', blob, filename);
+      formData.append('model', model);
+      formData.append('response_format', 'json');
+      if (srcLangSelect.value) formData.append('language', srcLangSelect.value);
+
+      const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${gKey}` },
+        body: formData
+      });
+      const data = await res.json();
+      if (res.ok) {
+        return (data.text || '').trim();
+      }
+      lastErr = data.error?.message || `HTTP ${res.status}`;
+      // 若為每分鐘上限 (429)，立刻迴圈切換另一個 Whisper 模型；若是金鑰錯誤則直接報錯
+      if (res.status !== 429 && !/rate limit/i.test(lastErr)) {
+        throw new Error(`聽寫失敗: ${lastErr}`);
+      }
+    }
+    throw new Error(`聽寫額度暫滿: ${lastErr}`);
+  }
+
   async function streamGemini(geminiKey, originalText, isFinal, card, transEl) {
     const models = await getGeminiModels(geminiKey);
-    // 草稿用高配額 flash-lite；定稿優先用最強 2.5-flash（額度滿才退回 lite）
     const candidateModels = isFinal ? models.all : [models.liteModel];
 
     const contextBlock = historyPairs.length
@@ -376,7 +402,6 @@ ${originalText}`;
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
-          // 如果這張卡片已經進入「最終定稿」階段，遲到的草稿串流立刻停止寫入
           if (!isFinal && card.dataset.finalized === 'true') {
             reader.cancel();
             clearTimeout(timer);
@@ -418,28 +443,12 @@ ${originalText}`;
     if (!isFinal) isDraftBusy = true;
 
     try {
-      const filename = mimeType.includes('mp4') ? 'audio.mp4' : 'audio.webm';
-      const formData = new FormData();
-      formData.append('file', blob, filename);
-      formData.append('model', 'whisper-large-v3');
-      formData.append('response_format', 'json');
-      if (srcLangSelect.value) formData.append('language', srcLangSelect.value);
-
-      const sttRes = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${gKey}` },
-        body: formData
-      });
-      const sttData = await sttRes.json();
-      if (!sttRes.ok) throw new Error(`聽寫失敗: ${sttData.error?.message || sttRes.status}`);
-
-      const originalText = (sttData.text || '').trim();
+      const originalText = await transcribeWithGroqFallback(gKey, blob, isFinal);
       if (isWhisperHallucination(originalText, durationMs)) {
         if (isFinal && card.dataset.finalized !== 'true') card.remove();
         return;
       }
 
-      // 若是草稿，但此時整句已經講完並進入定稿程序，直接放棄這份過期草稿
       if (!isFinal && card.dataset.finalized === 'true') return;
 
       card.style.display = 'block';
@@ -450,7 +459,6 @@ ${originalText}`;
         origEl.innerHTML = `${escapeHtml(originalText)}<span class="badge">草稿修正中</span>`;
         await streamGemini(gemKey, originalText, false, card, transEl);
       } else {
-        // 標記此卡片已進入最終定稿，鎖死不讓任何遲到草稿覆寫
         card.dataset.finalized = 'true';
         card.classList.remove('draft');
         origEl.textContent = originalText;
