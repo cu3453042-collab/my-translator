@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>AI 極速串流口譯機</title>
+  <title>AI 高精準串流口譯機</title>
   <style>
     :root { --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --sub: #94a3b8; --accent: #38bdf8; --gemini: #a855f7; --danger: #ef4444; }
     * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
@@ -47,7 +47,7 @@
 </header>
 
 <div id="status">
-  <span id="statusText">待機中（極速打字機串流版）</span>
+  <span id="statusText">待機中（高精準完整句 + 串流版）</span>
   <span id="volMeter">人聲能量: 0</span>
 </div>
 
@@ -89,11 +89,12 @@
   let wakeLock = null;
   let historyPairs = [];
   let cachedGeminiModels = null;
+  let translateQueue = Promise.resolve(); // 維持順序接力，確保每句都有完整前文上下文
 
-  // 極速化時間參數
-  const SLICE_MS = 200;         // 每 0.2 秒切片一次，降低緩衝延遲
-  const PAUSE_END_MS = 400;     // 停頓 0.4 秒立刻送出
-  const MAX_SENTENCE_MS = 5500; // 長句滿 5.5 秒立刻切段出字
+  // 黃金平衡參數：等講完句尾動詞再切，避免半句殘缺
+  const SLICE_MS = 200;
+  const PAUSE_END_MS = 650;     // 停頓 0.65 秒判定整句結束
+  const MAX_SENTENCE_MS = 9000; // 最長 9 秒強制送出
 
   clearBtn.onclick = () => { logDiv.innerHTML = ''; historyPairs = []; };
 
@@ -116,8 +117,14 @@
       .map(m => m.name.replace('models/', ''))
       .filter(id => /gemini.*flash/i.test(id) && !/image|audio|tts|thinking/i.test(id));
 
+    // 精準度優先：主力 2.5-flash 排第一，額度滿時自動降級至 flash-lite 備援
     models.sort((a, b) => {
-      const score = id => /flash-lite/.test(id) ? 1 : (/2\.5-flash$/.test(id) ? 2 : 3);
+      const score = id => {
+        if (/2\.5-flash$/.test(id)) return 1;
+        if (/flash/.test(id) && !/lite/.test(id)) return 2;
+        if (/flash-lite/.test(id)) return 3;
+        return 4;
+      };
       return score(a) - score(b);
     });
 
@@ -148,7 +155,7 @@
 
       toggleBtn.textContent = '停止翻譯';
       toggleBtn.classList.add('recording');
-      statusText.textContent = `極速聆聽中 (${models[0]})`;
+      statusText.textContent = `聆聽中 (${models[0]})`;
 
       if ('wakeLock' in navigator) {
         try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
@@ -190,7 +197,7 @@
         activeSpeechChunks.push(e.data);
       } else {
         preRollBuffer.push(e.data);
-        if (preRollBuffer.length > 3) preRollBuffer.shift(); // 保留開口前 0.6 秒緩衝
+        if (preRollBuffer.length > 3) preRollBuffer.shift(); // 保留開口前 0.6 秒緩衝防吃字
       }
     };
     mediaRecorder.start(SLICE_MS);
@@ -221,11 +228,10 @@
     isSpeaking = false;
 
     const fullBlob = new Blob(blobParts, { type: mimeType });
-    if (fullBlob.size > 1800 && spokeDuration > 450) {
-      // 預先在畫面佔位建立卡片，確保先講的句子永遠排在前面，不會因為並行翻譯而亂序
+    if (fullBlob.size > 2000 && spokeDuration > 550) {
       const card = document.createElement('div');
       card.className = 'msg';
-      card.style.display = 'none'; // 確定不是無聲幻覺後再顯示
+      card.style.display = 'none';
       card.innerHTML = `<div class="orig"></div><div class="trans">...</div>`;
       logDiv.appendChild(card);
 
@@ -256,7 +262,7 @@
       const silentFor = now - silenceStart;
       const spokeFor = now - speechStart;
       if (silentFor > PAUSE_END_MS || spokeFor > MAX_SENTENCE_MS) {
-        statusText.textContent = '極速轉譯中...';
+        statusText.textContent = '辨識轉譯中...';
         flushCurrentSentence(spokeFor);
       }
     }
@@ -271,32 +277,38 @@
       '감사합니다', '고맙습니다', '안녕하세요', '안녕히계세요', '수고하셨습니다',
       '시청해주셔서감사합니다', '구독과좋아요', 'MBC뉴스', 'Thankyou', 'Thanksforwatching', '字幕由'
     ];
-    if (durationMs < 2200 && exactJunk.some(j => clean === j || clean.includes('시청해주셔서') || clean.includes('MBC뉴스'))) {
+    if (durationMs < 2400 && exactJunk.some(j => clean === j || clean.includes('시청해주셔서') || clean.includes('MBC뉴스'))) {
       return true;
     }
     return false;
   }
 
-  // 打字機串流翻譯（Stream SSE）：第一個字算出來立刻顯示，不用等整句生成完
   async function streamTranslateWithGemini(geminiKey, originalText, transEl) {
     const models = await getGeminiModels(geminiKey);
     let lastErr = '';
 
     const contextBlock = historyPairs.length
-      ? `【前文參考（僅供理解主詞與語境，勿重複翻譯）】\n` +
-        historyPairs.slice(-3).map(p => `${p.orig} -> ${p.trans}`).join('\n') + `\n\n`
+      ? `【前文對話紀錄（僅供理解主詞與前後呼應，絕對不要重複翻譯）】\n` +
+        historyPairs.slice(-4).map(p => `原文: ${p.orig}\n譯文: ${p.trans}`).join('\n') + `\n\n`
       : '';
 
-    const promptText = `即時同步口譯員。結合前文修正語音辨識可能的同音錯字、補齊主詞，直接翻成自然台灣「繁體中文」。只輸出翻譯結果，不加解釋。
+    const promptText = `你是一位頂尖即時同步口譯員。輸入的原文來自語音辨識（ASR），口語或外放收音時偶爾會出現同音聽寫錯字。
+請依循以下原則直接翻譯：
+1. 結合前文語境，在腦中自動修正語音辨識可能產生的同音錯字，還原講者真實口語原意。
+2. 韓文或日文口語常省略主詞，請根據前文自然補齊；語尾助詞（如韓文 -거든요, -잖아요, -더라고요）請翻出自然道地的台灣口語語氣。
+3. 只輸出最終「繁體中文」翻譯結果本身，嚴禁輸出原文、修正說明、括號備註或任何多餘文字。
 
-${contextBlock}最新發言：${originalText}`;
+${contextBlock}【最新語音辨識原文】
+${originalText}`;
 
     for (const model of models) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5500);
       try {
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse&key=${encodeURIComponent(geminiKey)}`;
         const bodyPayload = {
           contents: [{ parts: [{ text: promptText }] }],
-          generationConfig: { temperature: 0.2 }
+          generationConfig: { temperature: 0.15 }
         };
         if (/2\.5/.test(model)) {
           bodyPayload.generationConfig.thinkingConfig = { thinkingBudget: 0 };
@@ -305,10 +317,12 @@ ${contextBlock}最新發言：${originalText}`;
         const res = await fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(bodyPayload)
+          body: JSON.stringify(bodyPayload),
+          signal: controller.signal
         });
 
         if (!res.ok) {
+          clearTimeout(timer);
           const errData = await res.json().catch(() => ({}));
           lastErr = `[${model}] ${errData.error?.message || res.status}`;
           continue;
@@ -335,17 +349,19 @@ ${contextBlock}最新發言：${originalText}`;
                 const chunk = parsed.candidates?.[0]?.content?.parts?.[0]?.text || '';
                 if (chunk) {
                   fullText += chunk;
-                  transEl.textContent = fullText; // 邊收到字邊即時渲染到螢幕上
+                  transEl.textContent = fullText;
                   logDiv.scrollTop = logDiv.scrollHeight;
                 }
               } catch (e) {}
             }
           }
         }
+        clearTimeout(timer);
 
         if (fullText.trim()) return { text: fullText.trim(), model };
       } catch (e) {
-        lastErr = e.message;
+        clearTimeout(timer);
+        lastErr = e.name === 'AbortError' ? `[${model}] 逾時切換` : e.message;
       }
     }
     throw new Error(lastErr || '無回應');
@@ -372,20 +388,27 @@ ${contextBlock}最新發言：${originalText}`;
 
       const originalText = (sttData.text || '').trim();
       if (isWhisperHallucination(originalText, durationMs)) {
-        card.remove(); // 若為無聲幻覺，移除佔位卡片
+        card.remove();
         return;
       }
 
-      // 顯示卡片並立刻開始打字機串流翻譯（不排隊死等）
       card.style.display = 'block';
       card.querySelector('.orig').textContent = originalText;
       const transEl = card.querySelector('.trans');
       logDiv.scrollTop = logDiv.scrollHeight;
 
-      const result = await streamTranslateWithGemini(gemKey, originalText, transEl);
-      historyPairs.push({ orig: originalText, trans: result.text });
-      if (historyPairs.length > 4) historyPairs.shift();
-      if (isRunning) statusText.textContent = `極速聆聽中 (${result.model})`;
+      // 順序接力：保留打字機串流出字速度，同時確保前 4 句上下文精準帶入下一句
+      translateQueue = translateQueue.then(async () => {
+        try {
+          const result = await streamTranslateWithGemini(gemKey, originalText, transEl);
+          historyPairs.push({ orig: originalText, trans: result.text });
+          if (historyPairs.length > 4) historyPairs.shift();
+          if (isRunning) statusText.textContent = `聆聽中 (${result.model})`;
+        } catch (transErr) {
+          transEl.textContent = `(翻譯失敗: ${transErr.message})`;
+          transEl.style.color = '#f87171';
+        }
+      });
 
     } catch (err) {
       card.style.display = 'block';
