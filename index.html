@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>AI 同步口譯機 Pro</title>
+  <title>AI 同步口譯機</title>
   <style>
     :root { --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --sub: #94a3b8; --accent: #38bdf8; --danger: #ef4444; }
     * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
@@ -14,15 +14,16 @@
     select { flex: 1; }
     #status { padding: 6px 14px; font-size: 12px; color: var(--accent); background: #020617; display: flex; justify-content: space-between; }
     #log { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
-    .msg { background: var(--card); padding: 12px 14px; border-radius: 12px; border-left: 4px solid var(--accent); animation: fadeIn 0.15s ease; }
+    .msg { background: var(--card); padding: 12px 14px; border-radius: 12px; border-left: 4px solid var(--accent); transition: opacity 0.2s; }
+    .msg.draft { border-left-color: #64748b; opacity: 0.85; }
     .orig { font-size: 13px; color: var(--sub); margin-bottom: 5px; line-height: 1.4; }
     .trans { font-size: 18px; font-weight: 600; line-height: 1.5; color: #fff; }
+    .msg.draft .trans { color: #cbd5e1; font-weight: 500; }
     footer { padding: 12px 16px; background: var(--card); border-top: 1px solid #334155; display: flex; gap: 10px; }
     button { flex: 1; padding: 13px; border: none; border-radius: 12px; font-size: 16px; font-weight: bold; cursor: pointer; }
     #toggleBtn { background: var(--accent); color: #0f172a; }
     #toggleBtn.recording { background: var(--danger); color: #fff; }
     #clearBtn { flex: 0 0 auto; background: #334155; color: var(--text); padding: 13px 16px; }
-    @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
   </style>
 </head>
 <body>
@@ -35,14 +36,15 @@
     <option value="en">英文 → 繁中</option>
     <option value="ja">日文 → 繁中</option>
   </select>
-  <select id="speedMode">
-    <option value="fast">極速斷句（約2.5~4秒出字）</option>
-    <option value="balanced">標準斷句（約4~6秒出字）</option>
+  <select id="noiseGate">
+    <option value="22">抗噪門檻：標準 (22)</option>
+    <option value="15">抗噪門檻：安靜環境 (15)</option>
+    <option value="30">抗噪門檻：吵雜/外放 (30)</option>
   </select>
 </header>
 
 <div id="status">
-  <span id="statusText">待機中（Pro 快切高精準版）</span>
+  <span id="statusText">待機中（流式預覽 + 完整句精修版）</span>
   <span id="volMeter">音量: 0</span>
 </div>
 
@@ -56,7 +58,7 @@
 <script>
   const apiKeyInput = document.getElementById('apiKey');
   const srcLangSelect = document.getElementById('srcLang');
-  const speedModeSelect = document.getElementById('speedMode');
+  const noiseGateSelect = document.getElementById('noiseGate');
   const toggleBtn = document.getElementById('toggleBtn');
   const clearBtn = document.getElementById('clearBtn');
   const statusText = document.getElementById('statusText');
@@ -72,34 +74,22 @@
   let isRunning = false;
   let audioCtx, analyser, mediaStream, mediaRecorder;
   let chunks = [];
+  let mimeType = 'audio/webm';
   let isSpeaking = false;
   let silenceStart = 0;
   let speechStart = 0;
+  let lastPreviewTime = 0;
+  let isPreviewInFlight = false;
+  let activeDraftCard = null;
   let wakeLock = null;
-  let historyPairs = []; // 同時記憶「原文 + 已翻出的中文」維持上下文連貫
+  let historyPairs = [];
   let cachedModels = null;
 
-  const SILENCE_THRESHOLD = 16; // 提高人聲靈敏度
+  const PAUSE_END_MS = 680;      // 真正講完停頓 0.68 秒才結束這一句
+  const PREVIEW_INTERVAL = 2200; // 講長句時，每 2.2 秒即時預覽翻譯一次
+  const MAX_SENTENCE_MS = 14000; // 單句最長 14 秒強制結算
 
-  // 依據模式動態決定切句參數
-  function getTimingParams() {
-    if (speedModeSelect.value === 'fast') {
-      return {
-        normalPause: 450,    // 一般停頓 0.45 秒就切
-        softPauseAfter: 2200,// 講超過 2.2 秒後...
-        softPause: 220,      // 只要有 0.22 秒換氣空檔就立刻切！
-        maxChunk: 4500       // 就算完全不換氣，滿 4.5 秒也強制先送出
-      };
-    }
-    return {
-      normalPause: 650,
-      softPauseAfter: 3500,
-      softPause: 350,
-      maxChunk: 7000
-    };
-  }
-
-  clearBtn.onclick = () => { logDiv.innerHTML = ''; historyPairs = []; };
+  clearBtn.onclick = () => { logDiv.innerHTML = ''; historyPairs = []; activeDraftCard = null; };
 
   toggleBtn.onclick = async () => {
     if (!apiKeyInput.value.trim()) return alert('請先貼上 Groq API Key！');
@@ -119,7 +109,6 @@
       .map(m => m.id)
       .filter(id => !/whisper|tts|guard|vision|embed/i.test(id));
 
-    // 精準度優先排序：70B 大模型排最前，其次 32B / Gemma / Llama
     const priority = ['llama-3.3-70b-versatile', 'llama-3.1-70b-versatile', 'qwen-2.5-32b', 'gemma2-9b-it'];
     chatModels.sort((a, b) => {
       const idxA = priority.indexOf(a);
@@ -178,18 +167,30 @@
   function startNewRecorder() {
     if (!isRunning) return;
     chunks = [];
-    const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4';
+    mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4';
     mediaRecorder = new MediaRecorder(mediaStream, { mimeType });
+    // 每 400ms 收集一次音訊片段，讓長句中途可以隨時取出「從開頭到現在」的完整音訊做預覽
     mediaRecorder.ondataavailable = e => { if (e.data.size > 0) chunks.push(e.data); };
     mediaRecorder.onstop = () => {
-      const blob = new Blob(chunks, { type: mimeType });
-      if (isSpeaking && blob.size > 1500) {
-        processAudioBlob(blob, mimeType.includes('mp4') ? 'audio.mp4' : 'audio.webm');
-      }
+      const finalChunks = [...chunks];
+      const spokeDuration = Date.now() - speechStart;
+      const wasSpeaking = isSpeaking;
+      const targetCard = activeDraftCard;
+
       isSpeaking = false;
+      activeDraftCard = null;
       if (isRunning) startNewRecorder();
+
+      if (wasSpeaking && finalChunks.length > 0) {
+        const fullBlob = new Blob(finalChunks, { type: mimeType });
+        if (fullBlob.size > 2500) {
+          processAudio(fullBlob, spokeDuration, true, targetCard);
+        } else if (targetCard) {
+          targetCard.remove();
+        }
+      }
     };
-    mediaRecorder.start();
+    mediaRecorder.start(400);
     speechStart = Date.now();
   }
 
@@ -200,14 +201,15 @@
     const avg = data.reduce((a, b) => a + b, 0) / data.length;
     volMeter.textContent = `音量: ${Math.round(avg)}`;
 
+    const threshold = Number(noiseGateSelect.value);
     const now = Date.now();
-    const timing = getTimingParams();
 
-    if (avg > SILENCE_THRESHOLD) {
+    if (avg > threshold) {
       if (!isSpeaking) {
         isSpeaking = true;
         speechStart = now;
-        statusText.textContent = '收音中...';
+        lastPreviewTime = now;
+        statusText.textContent = '聆聽整句中...';
       }
       silenceStart = now;
     }
@@ -215,37 +217,63 @@
     if (isSpeaking) {
       const silentFor = now - silenceStart;
       const spokeFor = now - speechStart;
-      // 彈性斷句條件：正常停頓 OR 講超過門檻後的短暫換氣 OR 達到最大長度
-      const hitSoftPause = (spokeFor > timing.softPauseAfter && silentFor > timing.softPause);
-      if (silentFor > timing.normalPause || hitSoftPause || spokeFor > timing.maxChunk) {
-        statusText.textContent = '辨識翻譯中...';
+
+      // 1. 若講者停頓超過 0.68 秒或講滿 14 秒，結束這一句並做最終高精準翻譯
+      if (silentFor > PAUSE_END_MS || spokeFor > MAX_SENTENCE_MS) {
+        statusText.textContent = '整句精修翻譯中...';
         if (mediaRecorder && mediaRecorder.state === 'recording') {
           mediaRecorder.stop();
         }
+      } 
+      // 2. 若講者還在繼續講（超過 2.2 秒），每 2.2 秒用「目前累積的完整音訊」先翻出草稿讓你看
+      else if (now - lastPreviewTime > PREVIEW_INTERVAL && !isPreviewInFlight && chunks.length > 2) {
+        lastPreviewTime = now;
+        const partialBlob = new Blob(chunks, { type: mimeType });
+        if (!activeDraftCard) {
+          activeDraftCard = document.createElement('div');
+          activeDraftCard.className = 'msg draft';
+          activeDraftCard.innerHTML = `<div class="orig">聆聽中...</div><div class="trans">...</div>`;
+          logDiv.appendChild(activeDraftCard);
+          logDiv.scrollTop = logDiv.scrollHeight;
+        }
+        processAudio(partialBlob, spokeFor, false, activeDraftCard);
       }
     } else if (now - speechStart > 4000) {
+      // 沒人講話時定期清空緩衝區
       if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop();
     }
 
     requestAnimationFrame(monitorAudio);
   }
 
-  async function translateAuto(key, originalText) {
-    const models = await getAvailableModels(key);
-    let lastErr = '';
+  // 嚴格過濾 Whisper 在背景噪音下產生的常見幻覺廢話
+  function isWhisperHallucination(text, durationMs) {
+    const clean = text.replace(/[.。,，!！?？\s]/g, '');
+    if (!clean) return true;
+    const exactJunk = [
+      '감사합니다', '고맙습니다', '안녕하세요', '안녕히계세요', '수고하셨습니다',
+      '시청해주셔서감사합니다', '구독과좋아요', 'MBC뉴스', 'Thankyou', 'Thanksforwatching', '字幕由'
+    ];
+    // 如果講話時間不到 2.5 秒，卻跳出整句「謝謝/你好/感謝收看」，99% 是雜音幻覺
+    if (durationMs < 2600 && exactJunk.some(j => clean === j || clean.includes('시청해주셔서') || clean.includes('MBC뉴스'))) {
+      return true;
+    }
+    return false;
+  }
 
-    // 組合前 3 句的雙語上下文，解決短句切斷導致主詞遺失的問題
+  async function translateText(key, originalText, isFinal) {
+    const models = await getAvailableModels(key);
+    // 最終版使用最強 70B 模型；進行中預覽草稿可直接使用同模型維持一致語意
     const contextBlock = historyPairs.length
-      ? `【前文對話紀錄（僅供理解主詞與語氣連貫，絕對不要重複翻譯）】\n` +
+      ? `【前文對話紀錄（僅供理解主詞與前後文，勿重複翻譯）】\n` +
         historyPairs.map(p => `原文: ${p.orig}\n譯文: ${p.trans}`).join('\n') + `\n\n`
       : '';
 
-    const systemPrompt = `你是一位頂尖的台韓/台英/台日即時同步口譯員，擅長口語、演唱會談話（멘트）、日常對話與情緒語氣傳達。
+    const systemPrompt = `你是一位頂尖即時同步口譯員。請將「最新發言」精準、自然地翻譯成台灣習慣的「繁體中文」。
 規則：
-1. 根據前文語境補齊口語省略的主詞，將「最新發言」翻成自然、道地的台灣繁體中文。
-2. 遇到韓文舞台常用詞（如 티켓팅=搶票、앵콜=安可、멘트=談話/聊天、콘서트=演唱會、팬분들=粉絲們）請準確意譯。
-3. 若最新發言只是語助詞或半句話，請順著前文語氣自然銜接翻譯。
-4. 只輸出最新發言的繁體中文翻譯，嚴禁輸出任何解釋、括號備註或思考過程。`;
+1. 韓文口語常省略主詞，請根據前文語境自然補齊；語尾（如 -거든요, -잖아요, -더라고요）請翻出自然的口語語氣。
+2. 若最新發言尚未講完（語句停在連接詞如 -고, -는데, -서），請順著語意自然翻譯即可，不要自行腦補後面沒講出來的內容。
+3. 只輸出繁體中文翻譯結果，嚴禁加註解、引號或任何多餘文字。`;
 
     for (const model of models) {
       try {
@@ -254,47 +282,36 @@
           headers: { 'Authorization': `Bearer ${key}`, 'Content-Type': 'application/json' },
           body: JSON.stringify({
             model: model,
-            temperature: 0.15,
+            temperature: 0.1,
             messages: [
               { role: 'system', content: systemPrompt },
-              { role: 'user', content: `${contextBlock}【請翻譯這句最新發言】\n${originalText}` }
+              { role: 'user', content: `${contextBlock}【最新發言】\n${originalText}` }
             ]
           })
         });
         const data = await res.json();
-        if (!res.ok) {
-          lastErr = `[${model}] ${data.error?.message || res.status}`;
-          continue;
-        }
+        if (!res.ok) continue;
         let text = data.choices?.[0]?.message?.content?.trim() || '';
         text = text.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
         if (text) return text;
-      } catch (e) {
-        lastErr = e.message;
-      }
+      } catch (e) {}
     }
-    throw new Error(lastErr || '無回應');
+    throw new Error('模型無回應');
   }
 
-  async function processAudioBlob(blob, filename) {
+  async function processAudio(blob, durationMs, isFinal, cardRef) {
     const key = apiKeyInput.value.trim();
+    if (!isFinal) isPreviewInFlight = true;
+
     try {
+      const filename = mimeType.includes('mp4') ? 'audio.mp4' : 'audio.webm';
       const formData = new FormData();
       formData.append('file', blob, filename);
       formData.append('model', 'whisper-large-v3');
       formData.append('response_format', 'json');
-      formData.append('temperature', '0'); // 降低隨機性，減少幻覺錯字
-
-      const lang = srcLangSelect.value;
-      if (lang) {
-        formData.append('language', lang);
-        // 針對韓文與英文給予口語提示詞，大幅提升同音字與外來語辨識率
-        if (lang === 'ko') {
-          formData.append('prompt', '안녕하세요, 감사합니다, 팬분들, 티켓팅, 콘서트, 앵콜, 멘트, 오늘 와주셔서 정말 감사합니다.');
-        } else if (lang === 'en') {
-          formData.append('prompt', 'Natural spoken conversation, live talk, thank you everyone for coming today.');
-        }
-      }
+      formData.append('temperature', '0');
+      // 刻意不傳送 prompt 參數，徹底杜絕 Whisper 沒聽到聲音時照抄提示詞喊「謝謝」
+      if (srcLangSelect.value) formData.append('language', srcLangSelect.value);
 
       const sttRes = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
         method: 'POST',
@@ -305,40 +322,45 @@
       if (!sttRes.ok) throw new Error(sttData.error?.message || '辨識失敗');
 
       const originalText = (sttData.text || '').trim();
-      const hallucinations = ['Thank you.', 'Thanks for watching.', 'MBC 뉴스', '字幕由', '시청해주셔서 감사합니다'];
-      if (!originalText || hallucinations.some(h => originalText.includes(h) && originalText.length < 22)) {
-        if (isRunning) statusText.textContent = '聆聽中...';
+      if (isWhisperHallucination(originalText, durationMs)) {
+        if (isFinal && cardRef) cardRef.remove();
         return;
       }
 
-      const card = document.createElement('div');
-      card.className = 'msg';
-      card.innerHTML = `<div class="orig">${escapeHtml(originalText)}</div><div class="trans">翻譯中...</div>`;
-      logDiv.appendChild(card);
-      logDiv.scrollTop = logDiv.scrollHeight;
-
-      try {
-        const translated = await translateAuto(key, originalText);
-        card.querySelector('.trans').textContent = translated;
-        historyPairs.push({ orig: originalText, trans: translated });
-        if (historyPairs.length > 3) historyPairs.shift();
-      } catch (transErr) {
-        card.querySelector('.trans').textContent = `(翻譯失敗: ${transErr.message})`;
-        card.querySelector('.trans').style.color = '#f87171';
+      // 如果是最終句但之前沒有預覽卡片，現在建立一張
+      let card = cardRef;
+      if (!card) {
+        if (!isFinal && !isSpeaking) return; // 預覽回來時如果整句已結束就放棄草稿
+        card = document.createElement('div');
+        card.className = isFinal ? 'msg' : 'msg draft';
+        card.innerHTML = `<div class="orig"></div><div class="trans">翻譯中...</div>`;
+        logDiv.appendChild(card);
+        if (!isFinal) activeDraftCard = card;
       }
 
+      card.querySelector('.orig').textContent = originalText;
+      if (isFinal) card.classList.remove('draft');
       logDiv.scrollTop = logDiv.scrollHeight;
+
+      const translated = await translateText(key, originalText, isFinal);
+      card.querySelector('.trans').textContent = translated;
+      logDiv.scrollTop = logDiv.scrollHeight;
+
+      // 只有「整句結束的最終版」才寫入上下文歷史，避免草稿污染記憶
+      if (isFinal) {
+        historyPairs.push({ orig: originalText, trans: translated });
+        if (historyPairs.length > 3) historyPairs.shift();
+      }
     } catch (err) {
-      statusText.textContent = `錯誤: ${err.message}`;
+      if (isFinal && cardRef) {
+        cardRef.querySelector('.trans').textContent = `(錯誤: ${err.message})`;
+      }
     } finally {
-      if (isRunning && !statusText.textContent.startsWith('錯誤')) {
+      if (!isFinal) isPreviewInFlight = false;
+      if (isFinal && isRunning) {
         statusText.textContent = `聆聽中 (${cachedModels?.[0] || ''})`;
       }
     }
-  }
-
-  function escapeHtml(str) {
-    return str.replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
   }
 </script>
 </body>
