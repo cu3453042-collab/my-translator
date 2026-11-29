@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>AI 動態覆寫口譯機</title>
+  <title>AI 跨平台多模型口譯機</title>
   <style>
     :root { --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --sub: #94a3b8; --accent: #38bdf8; --gemini: #a855f7; --danger: #ef4444; }
     * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
@@ -33,8 +33,8 @@
 
 <header>
   <div class="key-row">
-    <input type="password" id="groqKey" placeholder="Groq Key (gsk_...) 負責聽寫">
-    <input type="password" id="geminiKey" placeholder="Gemini Key (AIza...) 負責翻譯">
+    <input type="password" id="groqKey" placeholder="Groq Key (可逗號填多把 gsk_...)">
+    <input type="password" id="geminiKey" placeholder="Gemini Key (可逗號填多把 AIza...)">
   </div>
   <select id="srcLang">
     <option value="ko">韓文 → 繁中</option>
@@ -50,7 +50,7 @@
 </header>
 
 <div id="status">
-  <span id="statusText">待機中（雙 Whisper 備援防限流版）</span>
+  <span id="statusText">待機中（Gemini + Groq 跨平台自動交替版）</span>
   <span id="volMeter">人聲能量: 0</span>
 </div>
 
@@ -74,11 +74,38 @@
 
   groqKeyInput.value = localStorage.getItem('groq_api_key') || '';
   geminiKeyInput.value = localStorage.getItem('gemini_api_key') || '';
-  groqKeyInput.addEventListener('change', () => localStorage.setItem('groq_api_key', groqKeyInput.value.trim()));
+  groqKeyInput.addEventListener('change', () => {
+    localStorage.setItem('groq_api_key', groqKeyInput.value.trim());
+    cachedGroqChatModels = null;
+  });
   geminiKeyInput.addEventListener('change', () => {
     localStorage.setItem('gemini_api_key', geminiKeyInput.value.trim());
-    cachedModels = null;
+    cachedGeminiModels = null;
   });
+
+  // 支援逗號分隔多把金鑰自動輪詢
+  let groqKeyIdx = 0;
+  let geminiKeyIdx = 0;
+  function getGroqKeys() {
+    return groqKeyInput.value.split(',').map(k => k.trim()).filter(Boolean);
+  }
+  function getGeminiKeys() {
+    return geminiKeyInput.value.split(',').map(k => k.trim()).filter(Boolean);
+  }
+  function nextGroqKey() {
+    const keys = getGroqKeys();
+    if (!keys.length) return '';
+    const k = keys[groqKeyIdx % keys.length];
+    groqKeyIdx++;
+    return k;
+  }
+  function nextGeminiKey() {
+    const keys = getGeminiKeys();
+    if (!keys.length) return '';
+    const k = keys[geminiKeyIdx % keys.length];
+    geminiKeyIdx++;
+    return k;
+  }
 
   let isRunning = false;
   let audioCtx, analyser, mediaStream, mediaRecorder;
@@ -95,48 +122,77 @@
   let sentenceSeq = 0;
   let wakeLock = null;
   let historyPairs = [];
-  let cachedModels = null;
+  let cachedGeminiModels = null;
+  let cachedGroqChatModels = null;
   let finalQueue = Promise.resolve();
 
   const SLICE_MS = 200;
   const PAUSE_END_MS = 650;
-  const DRAFT_INTERVAL = 3200;   // 稍微拉長至 3.2 秒送一次草稿，更省聽寫額度
+  const DRAFT_INTERVAL = 3500;   // 講長句超過 3.5 秒先出草稿，減少頻繁請求觸發限流
   const MAX_SENTENCE_MS = 10000;
 
   clearBtn.onclick = () => { logDiv.innerHTML = ''; historyPairs = []; currentCard = null; };
 
   toggleBtn.onclick = async () => {
-    if (!groqKeyInput.value.trim() || !geminiKeyInput.value.trim()) {
-      return alert('請先在上方同時貼上 Groq Key (gsk_...) 與 Gemini Key (AIza...)！');
+    if (!getGroqKeys().length || !getGeminiKeys().length) {
+      return alert('請先在上方貼上 Groq Key (gsk_...) 與 Gemini Key (AIza...)！');
     }
     if (isRunning) stopRecording();
     else await startRecording();
   };
 
-  async function getGeminiModels(key) {
-    if (cachedModels) return cachedModels;
+  // 查詢所有可用的 Gemini 文字模型（不限單一版本，全部納入輪替池）
+  async function getAllGeminiModels(key) {
+    if (cachedGeminiModels && cachedGeminiModels.length) return cachedGeminiModels;
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`);
     const data = await res.json();
     if (!res.ok) throw new Error(data.error?.message || 'Gemini Key 無效');
 
-    const allFlash = (data.models || [])
+    const models = (data.models || [])
       .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
       .map(m => m.name.replace('models/', ''))
-      .filter(id => /gemini.*flash/i.test(id) && !/image|audio|tts|thinking/i.test(id));
+      .filter(id => /gemini/i.test(id) && !/image|audio|tts|thinking|embedding|aqa|pro-vision/i.test(id));
 
-    if (allFlash.length === 0) throw new Error('找不到可用的 Gemini Flash 模型');
+    // 優先排序：2.5-flash -> 各版 flash-lite -> 其他 flash
+    models.sort((a, b) => {
+      const score = id => {
+        if (/2\.5-flash$/.test(id)) return 1;
+        if (/flash-lite/.test(id)) return 2;
+        if (/flash/.test(id)) return 3;
+        return 4;
+      };
+      return score(a) - score(b);
+    });
 
-    const mainModel = allFlash.find(id => /2\.5-flash$/.test(id)) || allFlash.find(id => !/lite/.test(id)) || allFlash[0];
-    const liteModel = allFlash.find(id => /flash-lite/.test(id)) || mainModel;
+    cachedGeminiModels = models;
+    return cachedGeminiModels;
+  }
 
-    cachedModels = { mainModel, liteModel, all: [mainModel, liteModel].filter((v, i, a) => a.indexOf(v) === i) };
-    return cachedModels;
+  // 查詢你 Groq 帳號有權限使用的文字大模型（作為 Gemini 滿載時的自動備援引擎）
+  async function getAllGroqChatModels(key) {
+    if (cachedGroqChatModels && cachedGroqChatModels.length) return cachedGroqChatModels;
+    try {
+      const res = await fetch('https://api.groq.com/openai/v1/models', {
+        headers: { 'Authorization': `Bearer ${key}` }
+      });
+      const data = await res.json();
+      if (!res.ok) return [];
+      const models = (data.data || [])
+        .map(m => m.id)
+        .filter(id => !/whisper|tts|guard|vision|embed/i.test(id));
+      models.sort((a, b) => (/70b|32b|120b/i.test(b) ? 1 : 0) - (/70b|32b|120b/i.test(a) ? 1 : 0));
+      cachedGroqChatModels = models;
+      return cachedGroqChatModels;
+    } catch (e) {
+      return [];
+    }
   }
 
   async function startRecording() {
     try {
-      statusText.textContent = '連線中...';
-      const models = await getGeminiModels(geminiKeyInput.value.trim());
+      statusText.textContent = '正在連線並載入多模型池...';
+      const gModels = await getAllGeminiModels(getGeminiKeys()[0]);
+      const qModels = await getAllGroqChatModels(getGroqKeys()[0]);
 
       mediaStream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true }
@@ -156,7 +212,7 @@
 
       toggleBtn.textContent = '停止翻譯';
       toggleBtn.classList.add('recording');
-      statusText.textContent = `聆聽中 (${models.mainModel})`;
+      statusText.textContent = `聆聽中 (${gModels.length + qModels.length} 個模型待命)`;
 
       if ('wakeLock' in navigator) {
         try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
@@ -312,138 +368,224 @@
     return false;
   }
 
-  // 雙 Whisper 模型分流 + 遇限流自動秒切備援（每分鐘上限從 20 次提升至 40 次）
-  async function transcribeWithGroqFallback(gKey, blob, isFinal) {
+  // 聽寫引擎：輪詢所有 Groq Key × 雙 Whisper 模型
+  async function transcribeWithGroqPool(blob, isFinal) {
     const filename = mimeType.includes('mp4') ? 'audio.mp4' : 'audio.webm';
-    // 草稿優先用 turbo，定稿優先用 large-v3；任一個撞到每分鐘 20 次上限立刻秒切另一個
+    const keys = getGroqKeys();
+    const startIdx = groqKeyIdx++;
     const sttModels = isFinal
       ? ['whisper-large-v3', 'whisper-large-v3-turbo']
       : ['whisper-large-v3-turbo', 'whisper-large-v3'];
 
     let lastErr = '';
-    for (const model of sttModels) {
-      const formData = new FormData();
-      formData.append('file', blob, filename);
-      formData.append('model', model);
-      formData.append('response_format', 'json');
-      if (srcLangSelect.value) formData.append('language', srcLangSelect.value);
+    for (let kOffset = 0; kOffset < keys.length; kOffset++) {
+      const key = keys[(startIdx + kOffset) % keys.length];
+      for (const model of sttModels) {
+        const formData = new FormData();
+        formData.append('file', blob, filename);
+        formData.append('model', model);
+        formData.append('response_format', 'json');
+        if (srcLangSelect.value) formData.append('language', srcLangSelect.value);
 
-      const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${gKey}` },
-        body: formData
-      });
-      const data = await res.json();
-      if (res.ok) {
-        return (data.text || '').trim();
-      }
-      lastErr = data.error?.message || `HTTP ${res.status}`;
-      // 若為每分鐘上限 (429)，立刻迴圈切換另一個 Whisper 模型；若是金鑰錯誤則直接報錯
-      if (res.status !== 429 && !/rate limit/i.test(lastErr)) {
-        throw new Error(`聽寫失敗: ${lastErr}`);
+        const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+          method: 'POST',
+          headers: { 'Authorization': `Bearer ${key}` },
+          body: formData
+        });
+        const data = await res.json();
+        if (res.ok) return (data.text || '').trim();
+        lastErr = data.error?.message || `HTTP ${res.status}`;
       }
     }
     throw new Error(`聽寫額度暫滿: ${lastErr}`);
   }
 
-  async function streamGemini(geminiKey, originalText, isFinal, card, transEl) {
-    const models = await getGeminiModels(geminiKey);
-    const candidateModels = isFinal ? models.all : [models.liteModel];
+  // 呼叫單一 Gemini 模型串流翻譯
+  async function tryGeminiStream(geminiKey, model, promptText, isFinal, card, transEl) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse&key=${encodeURIComponent(geminiKey)}`;
+      const bodyPayload = {
+        contents: [{ parts: [{ text: promptText }] }],
+        generationConfig: { temperature: 0.15 }
+      };
+      if (/2\.5|3\./.test(model)) {
+        bodyPayload.generationConfig.thinkingConfig = { thinkingBudget: 0 };
+      }
 
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(bodyPayload),
+        signal: controller.signal
+      });
+
+      if (!res.ok) {
+        clearTimeout(timer);
+        return null; // 遇到 429 限流或無權限立刻返回 null，交棒給下一個模型
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let fullText = '';
+      let buffer = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!isFinal && card.dataset.finalized === 'true') {
+          reader.cancel();
+          clearTimeout(timer);
+          return { text: '', model, aborted: true };
+        }
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop();
+
+        for (const line of lines) {
+          if (line.startsWith('data: ')) {
+            const jsonStr = line.slice(6).trim();
+            if (!jsonStr || jsonStr === '[DONE]') continue;
+            try {
+              const parsed = JSON.parse(jsonStr);
+              const chunk = parsed.candidates?.[0]?.content?.parts?.[0]?.text || '';
+              if (chunk) {
+                fullText += chunk;
+                transEl.textContent = fullText;
+                logDiv.scrollTop = logDiv.scrollHeight;
+              }
+            } catch (e) {}
+          }
+        }
+      }
+      clearTimeout(timer);
+      return fullText.trim() ? { text: fullText.trim(), model } : null;
+    } catch (e) {
+      clearTimeout(timer);
+      return null;
+    }
+  }
+
+  // 呼叫單一 Groq 大模型串流翻譯（Gemini 全數滿載時的無縫備援）
+  async function tryGroqStream(groqKey, model, systemPrompt, userPrompt, isFinal, card, transEl) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${groqKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: model,
+          temperature: 0.15,
+          stream: true,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt }
+          ]
+        }),
+        signal: controller.signal
+      });
+
+      if (!res.ok) {
+        clearTimeout(timer);
+        return null;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let fullText = '';
+      let buffer = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!isFinal && card.dataset.finalized === 'true') {
+          reader.cancel();
+          clearTimeout(timer);
+          return { text: '', model, aborted: true };
+        }
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop();
+
+        for (const line of lines) {
+          if (line.startsWith('data: ')) {
+            const jsonStr = line.slice(6).trim();
+            if (!jsonStr || jsonStr === '[DONE]') continue;
+            try {
+              const parsed = JSON.parse(jsonStr);
+              const chunk = parsed.choices?.[0]?.delta?.content || '';
+              if (chunk) {
+                fullText += chunk;
+                const cleanDisplay = fullText.replace(/<think>[\s\S]*?<\/think>/g, '');
+                transEl.textContent = cleanDisplay;
+                logDiv.scrollTop = logDiv.scrollHeight;
+              }
+            } catch (e) {}
+          }
+        }
+      }
+      clearTimeout(timer);
+      const finalClean = fullText.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+      return finalClean ? { text: finalClean, model: `Groq:${model}` } : null;
+    } catch (e) {
+      clearTimeout(timer);
+      return null;
+    }
+  }
+
+  // 跨平台總調度器：輪詢所有 Gemini Key & 模型 -> 自動無縫接力 Groq 大模型池
+  async function translateWithMultiEngine(originalText, isFinal, card, transEl) {
     const contextBlock = historyPairs.length
       ? `【前文對話紀錄（僅供理解主詞與前後呼應，絕對不要重複翻譯）】\n` +
         historyPairs.slice(-4).map(p => `原文: ${p.orig}\n譯文: ${p.trans}`).join('\n') + `\n\n`
       : '';
 
-    const promptText = isFinal
-      ? `你是一位頂尖即時同步口譯員。輸入來自語音辨識（ASR），口語收音偶爾會有同音錯字。
-請結合前文語境自動修正同音錯字、補齊省略主詞，並準確翻譯句尾語氣（如 -거든요, -잖아요, -더라고요），翻成自然道地的台灣「繁體中文」。只輸出翻譯結果本身，不加解釋或括號。
+    const systemPrompt = isFinal
+      ? `你是一位頂尖即時同步口譯員。輸入來自語音辨識（ASR），口語收音偶爾會有同音錯字。請結合前文語境自動修正同音錯字、補齊省略主詞，翻成自然道地的台灣「繁體中文」。只輸出翻譯結果本身，不加解釋或括號。`
+      : `即時口譯草稿員。這句話尚未講完，請先將目前聽到的部分翻成通順的台灣繁體中文（停在半句直接順著翻即可，勿腦補）。只輸出翻譯結果。`;
 
-${contextBlock}【完整發言原文】
-${originalText}`
-      : `即時口譯草稿員。這句話還在講、尚未講完，請先將目前聽到的部分翻成通順的台灣繁體中文（若停在半句直接順著翻即可，不要腦補後面）。只輸出翻譯結果。
+    const userPrompt = `${contextBlock}【最新發言原文】\n${originalText}`;
+    const fullGeminiPrompt = `${systemPrompt}\n\n${userPrompt}`;
 
-${contextBlock}【目前聽到】
-${originalText}`;
+    // 1. 先輪詢所有 Gemini Key 與其底下的可用模型
+    const gemKeys = getGeminiKeys();
+    const startGemIdx = geminiKeyIdx++;
+    for (let kOffset = 0; kOffset < gemKeys.length; kOffset++) {
+      const gKey = gemKeys[(startGemIdx + kOffset) % gemKeys.length];
+      const gemModels = await getAllGeminiModels(gKey);
+      // 草稿優先挑 lite 模型把主力額度留給定稿
+      const orderedModels = isFinal
+        ? gemModels
+        : [...gemModels].sort((a, b) => (/lite/.test(b) ? 1 : 0) - (/lite/.test(a) ? 1 : 0));
 
-    let lastErr = '';
-    for (const model of candidateModels) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 5500);
-      try {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse&key=${encodeURIComponent(geminiKey)}`;
-        const bodyPayload = {
-          contents: [{ parts: [{ text: promptText }] }],
-          generationConfig: { temperature: 0.15 }
-        };
-        if (/2\.5/.test(model)) {
-          bodyPayload.generationConfig.thinkingConfig = { thinkingBudget: 0 };
-        }
-
-        const res = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(bodyPayload),
-          signal: controller.signal
-        });
-
-        if (!res.ok) {
-          clearTimeout(timer);
-          const errData = await res.json().catch(() => ({}));
-          lastErr = `[${model}] ${errData.error?.message || res.status}`;
-          continue;
-        }
-
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder('utf-8');
-        let fullText = '';
-        let buffer = '';
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (!isFinal && card.dataset.finalized === 'true') {
-            reader.cancel();
-            clearTimeout(timer);
-            return null;
-          }
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split('\n');
-          buffer = lines.pop();
-
-          for (const line of lines) {
-            if (line.startsWith('data: ')) {
-              const jsonStr = line.slice(6).trim();
-              if (!jsonStr || jsonStr === '[DONE]') continue;
-              try {
-                const parsed = JSON.parse(jsonStr);
-                const chunk = parsed.candidates?.[0]?.content?.parts?.[0]?.text || '';
-                if (chunk) {
-                  fullText += chunk;
-                  transEl.textContent = fullText;
-                  logDiv.scrollTop = logDiv.scrollHeight;
-                }
-              } catch (e) {}
-            }
-          }
-        }
-        clearTimeout(timer);
-        if (fullText.trim()) return { text: fullText.trim(), model };
-      } catch (e) {
-        clearTimeout(timer);
-        lastErr = e.name === 'AbortError' ? '逾時' : e.message;
+      for (const model of orderedModels) {
+        const res = await tryGeminiStream(gKey, model, fullGeminiPrompt, isFinal, card, transEl);
+        if (res) return res.aborted ? null : res;
       }
     }
-    throw new Error(lastErr || '無回應');
+
+    // 2. 若 Gemini 全部達到每分鐘 15 次上限，0.01 秒自動切到 Groq 帳號的大語言模型接力！
+    const grqKeys = getGroqKeys();
+    const startGrqIdx = groqKeyIdx++;
+    for (let kOffset = 0; kOffset < grqKeys.length; kOffset++) {
+      const qKey = grqKeys[(startGrqIdx + kOffset) % grqKeys.length];
+      const grqModels = await getAllGroqChatModels(qKey);
+      for (const model of grqModels) {
+        const res = await tryGroqStream(qKey, model, systemPrompt, userPrompt, isFinal, card, transEl);
+        if (res) return res.aborted ? null : res;
+      }
+    }
+
+    throw new Error('所有平台免費額度暫時皆滿，請稍候 3 秒');
   }
 
   async function processSentence(blob, durationMs, isFinal, card, seq) {
-    const gKey = groqKeyInput.value.trim();
-    const gemKey = geminiKeyInput.value.trim();
     if (!isFinal) isDraftBusy = true;
 
     try {
-      const originalText = await transcribeWithGroqFallback(gKey, blob, isFinal);
+      const originalText = await transcribeWithGroqPool(blob, isFinal);
       if (isWhisperHallucination(originalText, durationMs)) {
         if (isFinal && card.dataset.finalized !== 'true') card.remove();
         return;
@@ -457,7 +599,7 @@ ${originalText}`;
 
       if (!isFinal) {
         origEl.innerHTML = `${escapeHtml(originalText)}<span class="badge">草稿修正中</span>`;
-        await streamGemini(gemKey, originalText, false, card, transEl);
+        await translateWithMultiEngine(originalText, false, card, transEl);
       } else {
         card.dataset.finalized = 'true';
         card.classList.remove('draft');
@@ -465,7 +607,7 @@ ${originalText}`;
 
         finalQueue = finalQueue.then(async () => {
           try {
-            const result = await streamGemini(gemKey, originalText, true, card, transEl);
+            const result = await translateWithMultiEngine(originalText, true, card, transEl);
             if (result) {
               historyPairs.push({ orig: originalText, trans: result.text });
               if (historyPairs.length > 4) historyPairs.shift();
