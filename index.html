@@ -37,7 +37,7 @@
 </header>
 
 <div id="status">
-  <span id="statusText">待機中（已更新為穩定版）</span>
+  <span id="statusText">待機中（自動偵測模型版）</span>
   <span id="volMeter">音量: 0</span>
 </div>
 
@@ -58,7 +58,10 @@
   const logDiv = document.getElementById('log');
 
   apiKeyInput.value = localStorage.getItem('groq_api_key') || '';
-  apiKeyInput.addEventListener('change', () => localStorage.setItem('groq_api_key', apiKeyInput.value.trim()));
+  apiKeyInput.addEventListener('change', () => {
+    localStorage.setItem('groq_api_key', apiKeyInput.value.trim());
+    cachedModels = null; // 換金鑰時重新偵測模型
+  });
 
   let isRunning = false;
   let audioCtx, analyser, mediaStream, mediaRecorder;
@@ -68,6 +71,7 @@
   let speechStart = 0;
   let wakeLock = null;
   let historyContext = [];
+  let cachedModels = null;
 
   const SILENCE_THRESHOLD = 18;
   const SILENCE_DURATION = 750;
@@ -81,8 +85,37 @@
     else await startRecording();
   };
 
+  // 自動向 Groq 查詢你帳號目前有權限使用的文字模型
+  async function getAvailableModels(key) {
+    if (cachedModels && cachedModels.length > 0) return cachedModels;
+    const res = await fetch('https://api.groq.com/openai/v1/models', {
+      headers: { 'Authorization': `Bearer ${key}` }
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error?.message || '無法取得模型清單');
+
+    // 過濾掉語音(whisper)、TTS、審核(guard)模型，只留純對話翻譯模型
+    const chatModels = (data.data || [])
+      .map(m => m.id)
+      .filter(id => !/whisper|tts|guard|vision|embed/i.test(id));
+
+    if (chatModels.length === 0) throw new Error('你的帳號沒有可用的文字翻譯模型');
+    
+    // 優先把大型或常見主力模型排在前面
+    chatModels.sort((a, b) => {
+      const score = id => /70b|32b|120b|llama|qwen|gemma|gpt/i.test(id) ? 0 : 1;
+      return score(a) - score(b);
+    });
+
+    cachedModels = chatModels;
+    return cachedModels;
+  }
+
   async function startRecording() {
     try {
+      statusText.textContent = '正在連線並偵測可用模型...';
+      const models = await getAvailableModels(apiKeyInput.value.trim());
+      
       mediaStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
       audioCtx = new (window.AudioContext || window.webkitAudioContext)();
       const source = audioCtx.createMediaStreamSource(mediaStream);
@@ -93,7 +126,7 @@
       isRunning = true;
       toggleBtn.textContent = '停止翻譯';
       toggleBtn.classList.add('recording');
-      statusText.textContent = '聆聽中...';
+      statusText.textContent = `聆聽中 (${models[0]})`;
 
       if ('wakeLock' in navigator) {
         try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
@@ -102,7 +135,8 @@
       startNewRecorder();
       monitorAudio();
     } catch (err) {
-      alert('無法存取麥克風，請確認網址為 HTTPS 且已允許麥克風權限。\n' + err.message);
+      statusText.textContent = '啟動失敗';
+      alert('啟動失敗：\n' + err.message);
     }
   }
 
@@ -169,8 +203,8 @@
     requestAnimationFrame(monitorAudio);
   }
 
-  async function translateWithFallback(key, contextStr, originalText) {
-    const models = ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
+  async function translateAuto(key, contextStr, originalText) {
+    const models = await getAvailableModels(key);
     let lastErr = '';
 
     for (const model of models) {
@@ -182,23 +216,24 @@
             model: model,
             temperature: 0.2,
             messages: [
-              { role: 'system', content: '你是一個專業即時同步口譯員。請將使用者的最新發言精準、自然地翻譯成台灣習慣的「繁體中文」。只輸出翻譯結果本身，不要加任何解釋、引號或標註。' },
+              { role: 'system', content: '你是一個專業即時同步口譯員。請將使用者的最新發言精準、自然地翻譯成台灣習慣的「繁體中文」。只輸出翻譯結果本身，不要加任何解釋、引號或思考過程。' },
               { role: 'user', content: `${contextStr}請翻譯這句最新發言：\n${originalText}` }
             ]
           })
         });
         const data = await res.json();
         if (!res.ok) {
-          lastErr = data.error?.message || `HTTP ${res.status}`;
+          lastErr = `[${model}] ${data.error?.message || res.status}`;
           continue;
         }
-        const text = data.choices?.[0]?.message?.content?.trim();
+        let text = data.choices?.[0]?.message?.content?.trim() || '';
+        text = text.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
         if (text) return text;
       } catch (e) {
         lastErr = e.message;
       }
     }
-    throw new Error(lastErr || '模型無回應');
+    throw new Error(lastErr || '所有模型皆無回應');
   }
 
   async function processAudioBlob(blob, filename) {
@@ -232,7 +267,7 @@
 
       const contextStr = historyContext.length ? `前文參考（僅供理解語境，勿重複翻譯）：\n${historyContext.join('\n')}\n\n` : '';
       try {
-        const translated = await translateWithFallback(key, contextStr, originalText);
+        const translated = await translateAuto(key, contextStr, originalText);
         card.querySelector('.trans').textContent = translated;
         historyContext.push(originalText);
         if (historyContext.length > 2) historyContext.shift();
