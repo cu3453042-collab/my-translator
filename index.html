@@ -30,14 +30,14 @@
   <input type="password" id="apiKey" placeholder="貼上 Groq API Key (gsk_...)">
   <select id="srcLang">
     <option value="">自動偵測語言</option>
-    <option value="en">英文 → 繁中</option>
     <option value="ko">韓文 → 繁中</option>
+    <option value="en">英文 → 繁中</option>
     <option value="ja">日文 → 繁中</option>
   </select>
 </header>
 
 <div id="status">
-  <span id="statusText">待機中（請先貼上 API Key）</span>
+  <span id="statusText">待機中（已更新為穩定版）</span>
   <span id="volMeter">音量: 0</span>
 </div>
 
@@ -57,7 +57,6 @@
   const volMeter = document.getElementById('volMeter');
   const logDiv = document.getElementById('log');
 
-  // 載入儲存的金鑰
   apiKeyInput.value = localStorage.getItem('groq_api_key') || '';
   apiKeyInput.addEventListener('change', () => localStorage.setItem('groq_api_key', apiKeyInput.value.trim()));
 
@@ -68,12 +67,11 @@
   let silenceStart = 0;
   let speechStart = 0;
   let wakeLock = null;
-  let historyContext = []; // 儲存前兩句原文做上下文參考
+  let historyContext = [];
 
-  // 參數設定：可依環境噪音微調
-  const SILENCE_THRESHOLD = 18;  // 音量門檻 (0-255)，環境太吵可調高至 25~30
-  const SILENCE_DURATION = 750;  // 停頓幾毫秒後切斷送出翻譯 (0.75秒)
-  const MAX_CHUNK_MS = 12000;    // 單句最長 12 秒強制送出，避免講太久沒翻
+  const SILENCE_THRESHOLD = 18;
+  const SILENCE_DURATION = 750;
+  const MAX_CHUNK_MS = 12000;
 
   clearBtn.onclick = () => { logDiv.innerHTML = ''; historyContext = []; };
 
@@ -165,17 +163,47 @@
         }
       }
     } else if (now - speechStart > 5000) {
-      // 每 5 秒清空一次無聲緩衝區，避免檔案累積過大
       if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop();
     }
 
     requestAnimationFrame(monitorAudio);
   }
 
+  async function translateWithFallback(key, contextStr, originalText) {
+    const models = ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
+    let lastErr = '';
+
+    for (const model of models) {
+      try {
+        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: { 'Authorization': `Bearer ${key}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: model,
+            temperature: 0.2,
+            messages: [
+              { role: 'system', content: '你是一個專業即時同步口譯員。請將使用者的最新發言精準、自然地翻譯成台灣習慣的「繁體中文」。只輸出翻譯結果本身，不要加任何解釋、引號或標註。' },
+              { role: 'user', content: `${contextStr}請翻譯這句最新發言：\n${originalText}` }
+            ]
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          lastErr = data.error?.message || `HTTP ${res.status}`;
+          continue;
+        }
+        const text = data.choices?.[0]?.message?.content?.trim();
+        if (text) return text;
+      } catch (e) {
+        lastErr = e.message;
+      }
+    }
+    throw new Error(lastErr || '模型無回應');
+  }
+
   async function processAudioBlob(blob, filename) {
     const key = apiKeyInput.value.trim();
     try {
-      // 1. 呼叫 Groq Whisper Large V3 進行語音轉文字
       const formData = new FormData();
       formData.append('file', blob, filename);
       formData.append('model', 'whisper-large-v3');
@@ -191,45 +219,29 @@
       if (!sttRes.ok) throw new Error(sttData.error?.message || '語音辨識失敗');
 
       const originalText = (sttData.text || '').trim();
-      // 過濾 Whisper 常見無聲幻覺字詞
       if (!originalText || ['Thank you.', 'Thanks for watching.', 'MBC 뉴스', '字幕由'].some(h => originalText.includes(h) && originalText.length < 20)) {
         if (isRunning) statusText.textContent = '聆聽中...';
         return;
       }
 
-      // 先在畫面建立卡片
       const card = document.createElement('div');
       card.className = 'msg';
       card.innerHTML = `<div class="orig">${escapeHtml(originalText)}</div><div class="trans">翻譯中...</div>`;
       logDiv.appendChild(card);
       logDiv.scrollTop = logDiv.scrollHeight;
 
-      // 2. 呼叫 Groq LLM 結合前文上下文翻譯成繁體中文
       const contextStr = historyContext.length ? `前文參考（僅供理解語境，勿重複翻譯）：\n${historyContext.join('\n')}\n\n` : '';
-      const llmRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${key}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: 'qwen/qwen3-32b',
-          temperature: 0.2,
-          messages: [
-            { role: 'system', content: '你是一個專業即時同步口譯員。請將使用者的最新發言精準、自然地翻譯成台灣習慣的「繁體中文」。只輸出翻譯結果本身，不要加任何解釋、引號或思考過程。' },
-            { role: 'user', content: `${contextStr}請翻譯這句最新發言：\n${originalText}` }
-          ]
-        })
-      });
-      const llmData = await llmRes.json();
-      let translated = llmData.choices?.[0]?.message?.content?.trim() || '(翻譯失敗)';
-      // 移除可能出現的思考標籤
-      translated = translated.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+      try {
+        const translated = await translateWithFallback(key, contextStr, originalText);
+        card.querySelector('.trans').textContent = translated;
+        historyContext.push(originalText);
+        if (historyContext.length > 2) historyContext.shift();
+      } catch (transErr) {
+        card.querySelector('.trans').textContent = `(翻譯失敗: ${transErr.message})`;
+        card.querySelector('.trans').style.color = '#f87171';
+      }
 
-      card.querySelector('.trans').textContent = translated;
       logDiv.scrollTop = logDiv.scrollHeight;
-
-      // 更新上下文視窗（保留最近 2 句）
-      historyContext.push(originalText);
-      if (historyContext.length > 2) historyContext.shift();
-
     } catch (err) {
       statusText.textContent = `錯誤: ${err.message}`;
     } finally {
