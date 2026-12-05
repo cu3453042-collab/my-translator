@@ -3,35 +3,37 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>AI 跨平台多模型口譯機（單句雙向對話＋30分鐘自動清理歷史）</title>
+  <title>AI 跨平台多模型口譯機（單向同步精準版＋單句雙向對話）</title>
   <style>
     :root { --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --sub: #94a3b8; --accent: #38bdf8; --gemini: #a855f7; --danger: #ef4444; --emerald: #10b981; }
     * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif; }
     body { margin: 0; background: var(--bg); color: var(--text); display: flex; flex-direction: column; height: 100dvh; }
     header { padding: 10px 12px; background: var(--card); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; border-bottom: 1px solid #334155; }
-    input, select { background: var(--bg); color: var(--text); border: 1px solid #475569; padding: 8px 10px; border-radius: 8px; font-size: 14px; }
-    .key-row, .lang-row { display: flex; gap: 6px; width: 100%; align-items: center; }
-    .key-row input, .lang-row select { flex: 1; min-width: 0; }
-    .swap-hint { font-size: 14px; font-weight: bold; color: var(--sub); flex-shrink: 0; }
+    input, select { background: var(--bg); color: var(--text); border: 1px solid #475569; padding: 8px 10px; border-radius: 8px; font-size: 13px; }
+    .key-row, .lang-row { display: flex; gap: 6px; width: 100%; align-items: center; flex-wrap: wrap; }
+    .key-row input { flex: 1; min-width: 150px; }
+    .lang-row select { flex: 1; min-width: 110px; }
+    .swap-hint { font-size: 13px; font-weight: bold; color: var(--sub); flex-shrink: 0; }
     #status { padding: 6px 14px; font-size: 12px; color: var(--accent); background: #020617; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
     .status-right { display: flex; align-items: center; gap: 8px; }
     .history-btn { background: #1e293b; color: #f8fafc; border: 1px solid #475569; border-radius: 6px; padding: 3px 9px; font-size: 12px; font-weight: 600; cursor: pointer; }
     .history-btn:hover { background: #334155; }
-    #log { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; justify-content: center; gap: 14px; }
-    .msg { background: var(--card); padding: 16px 18px; border-radius: 16px; border-left: 6px solid var(--gemini); transition: all 0.2s ease; }
-    .msg.mine { border-left-color: var(--emerald); }
-    .msg.partner { border-left-color: var(--accent); }
+    #log { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+    #log.dialog-only-mode { justify-content: center; padding: 16px; }
+    .msg { background: var(--card); padding: 12px 14px; border-radius: 12px; border-left: 4px solid var(--gemini); transition: all 0.2s ease; }
+    .msg.mine { border-left-color: var(--emerald); padding: 16px 18px; border-radius: 16px; border-left-width: 6px; }
+    .msg.partner { border-left-color: var(--accent); padding: 16px 18px; border-radius: 16px; border-left-width: 6px; }
     .msg.draft { border-left-color: #64748b; background: #162032; }
-    .msg-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
-    .orig { font-size: 14px; color: var(--sub); margin-bottom: 8px; line-height: 1.45; }
-    .trans { font-size: 20px; font-weight: 700; line-height: 1.5; color: #fff; min-height: 30px; }
+    .msg-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+    .orig { font-size: 13px; color: var(--sub); margin-bottom: 5px; line-height: 1.4; }
+    .trans { font-size: 18px; font-weight: 600; line-height: 1.5; color: #fff; min-height: 27px; }
     /* 雙向對話單句卡片：譯文放大到 28px */
     .msg.mine .orig, .msg.partner .orig { font-size: 15px; margin-bottom: 10px; }
-    .msg.mine .trans, .msg.partner .trans { font-size: 28px; line-height: 1.4; }
+    .msg.mine .trans, .msg.partner .trans { font-size: 28px; font-weight: 700; line-height: 1.4; }
     .msg.draft .trans { color: #cbd5e1; font-weight: 500; font-size: 18px; }
     .badge { display: inline-block; font-size: 10px; padding: 1px 6px; border-radius: 4px; background: #334155; color: #94a3b8; margin-left: 6px; vertical-align: middle; }
     .msg:not(.draft) .badge { display: none; }
-    .speak-btn { flex-shrink: 0; background: #334155; color: #f8fafc; border: 1px solid #475569; border-radius: 10px; padding: 9px 13px; font-size: 14px; font-weight: 700; cursor: pointer; }
+    .speak-btn { flex-shrink: 0; background: #334155; color: #f8fafc; border: 1px solid #475569; border-radius: 8px; padding: 7px 11px; font-size: 13px; font-weight: 700; cursor: pointer; }
     .speak-btn:hover { background: #475569; }
     .speak-btn.speaking { background: var(--accent); color: #020617; border-color: var(--accent); }
     footer { padding: 12px 14px; background: var(--card); border-top: 1px solid #334155; display: flex; flex-direction: column; gap: 8px; }
@@ -74,29 +76,39 @@
     <input type="password" id="geminiKey" placeholder="Gemini Key (可逗號填多把 AIza...)">
   </div>
   <div class="lang-row">
-    <select id="myLang" title="我說的語言">
-      <option value="zh-TW" selected>我說：繁體中文</option>
-      <option value="ko">我說：韓文</option>
-      <option value="en">我說：英文</option>
-      <option value="ja">我說：日文</option>
+    <!-- 單向連續同步翻譯專用來源語系 -->
+    <select id="srcLang" title="連續同步翻譯來源語言">
+      <option value="ko" selected>單向聽寫：韓文 → 繁中</option>
+      <option value="">單向聽寫：自動偵測語言</option>
+      <option value="en">單向聽寫：英文 → 繁中</option>
+      <option value="ja">單向聽寫：日文 → 繁中</option>
     </select>
-    <span class="swap-hint">⇄</span>
-    <select id="partnerLang" title="對方的語言">
-      <option value="ko" selected>對方：韓文</option>
-      <option value="en">對方：英文</option>
-      <option value="ja">對方：日文</option>
-      <option value="zh-TW">對方：繁體中文</option>
-    </select>
-    <select id="noiseGate" style="max-width: 145px;">
+    <select id="noiseGate" style="max-width: 130px;">
       <option value="16">靈敏度：高</option>
       <option value="22" selected>靈敏度：中</option>
       <option value="30">靈敏度：低</option>
     </select>
   </div>
+  <div class="lang-row">
+    <!-- 雙向對話專用語言 -->
+    <select id="myLang" title="雙向對話：我說的語言">
+      <option value="zh-TW" selected>雙向我說：繁體中文</option>
+      <option value="ko">雙向我說：韓文</option>
+      <option value="en">雙向我說：英文</option>
+      <option value="ja">雙向我說：日文</option>
+    </select>
+    <span class="swap-hint">⇄</span>
+    <select id="partnerLang" title="雙向對話：對方的語言">
+      <option value="ko" selected>雙向對方：韓文</option>
+      <option value="en">雙向對方：英文</option>
+      <option value="ja">雙向對方：日文</option>
+      <option value="zh-TW">雙向對方：繁體中文</option>
+    </select>
+  </div>
 </header>
 
 <div id="status">
-  <span id="statusText">待機中（雙向對話僅顯示當下這一句，歷史紀錄 30 分鐘後自動清除）</span>
+  <span id="statusText">待機中（單向聽寫語系已還原獨立設定；歷史紀錄 30 分鐘自動清除）</span>
   <div class="status-right">
     <span id="volMeter">人聲能量: 0</span>
     <button class="history-btn" id="openHistoryBtn">📜 歷史 (<span id="histCount">0</span>)</button>
@@ -112,7 +124,7 @@
   </div>
   <div class="stream-row">
     <button id="toggleBtn">連續同步翻譯（單向監聽）</button>
-    <button id="clearBtn">清除畫面</button>
+    <button id="clearBtn">清空畫面</button>
   </div>
 </footer>
 
@@ -135,6 +147,7 @@
 <script>
   const groqKeyInput = document.getElementById('groqKey');
   const geminiKeyInput = document.getElementById('geminiKey');
+  const srcLangSelect = document.getElementById('srcLang');
   const myLangSelect = document.getElementById('myLang');
   const partnerLangSelect = document.getElementById('partnerLang');
   const noiseGateSelect = document.getElementById('noiseGate');
@@ -153,7 +166,7 @@
   const closeHistoryBtn = document.getElementById('closeHistoryBtn');
 
   const HISTORY_STORAGE_KEY = 'ai_interpreter_history_v1';
-  const HISTORY_TTL_MS = 30 * 60 * 1000; // 30 分鐘自動過期
+  const HISTORY_TTL_MS = 30 * 60 * 1000;
 
   const LANG_META = {
     'zh-TW': { whisper: 'zh', tts: 'zh-TW', label: '繁體中文' },
@@ -164,6 +177,7 @@
 
   groqKeyInput.value = localStorage.getItem('groq_api_key') || '';
   geminiKeyInput.value = localStorage.getItem('gemini_api_key') || '';
+  srcLangSelect.value = localStorage.getItem('stream_src_lang') ?? 'ko';
   myLangSelect.value = localStorage.getItem('dialog_my_lang') || 'zh-TW';
   partnerLangSelect.value = localStorage.getItem('dialog_partner_lang') || 'ko';
 
@@ -175,6 +189,7 @@
     localStorage.setItem('gemini_api_key', geminiKeyInput.value.trim());
     cachedGeminiModels = null;
   });
+  srcLangSelect.addEventListener('change', () => localStorage.setItem('stream_src_lang', srcLangSelect.value));
   myLangSelect.addEventListener('change', () => localStorage.setItem('dialog_my_lang', myLangSelect.value));
   partnerLangSelect.addEventListener('change', () => localStorage.setItem('dialog_partner_lang', partnerLangSelect.value));
 
@@ -183,7 +198,6 @@
   function getGroqKeys() { return groqKeyInput.value.split(',').map(k => k.trim()).filter(Boolean); }
   function getGeminiKeys() { return geminiKeyInput.value.split(',').map(k => k.trim()).filter(Boolean); }
 
-  // 歷史紀錄管理（半小時自動刪除）
   function loadValidHistory() {
     const now = Date.now();
     let list = [];
@@ -257,7 +271,6 @@
     renderHistoryModal();
   };
 
-  // 每 60 秒檢查一次並清除超過 30 分鐘的歷史紀錄
   setInterval(() => {
     loadValidHistory();
     if (historyModal.classList.contains('open')) renderHistoryModal();
@@ -325,6 +338,7 @@
   clearBtn.onclick = () => {
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
     logDiv.innerHTML = '';
+    logDiv.classList.remove('dialog-only-mode');
     historyPairs = [];
     currentCard = null;
   };
@@ -400,8 +414,9 @@
     const tgtLabel = LANG_META[tgtCode].label;
     const tagPrefix = dir === 'mine' ? `[我・${srcLabel} → ${tgtLabel}]` : `[對方・${srcLabel} → ${tgtLabel}]`;
 
-    // 只保留當下這一句，清空畫面上先前顯示的句子
+    // 雙向對話單句模式：僅保留當下這一句
     logDiv.innerHTML = '';
+    logDiv.classList.add('dialog-only-mode');
     const card = document.createElement('div');
     card.className = `msg ${dir}`;
     card.innerHTML = `
@@ -558,6 +573,7 @@
 
   async function startRecording() {
     try {
+      logDiv.classList.remove('dialog-only-mode');
       statusText.textContent = '正在連線並載入多模型池...';
       const gModels = await getAllGeminiModels(getGeminiKeys()[0]);
       const qModels = await getAllGroqChatModels(getGroqKeys()[0]);
@@ -744,6 +760,7 @@
     return false;
   }
 
+  // 還原：單向聽寫預設使用獨立的 srcLangSelect.value，不受雙向對話的 partnerLang 影響
   async function transcribeWithGroqPool(blob, isFinal, customMime = null, langOverride = null) {
     const useMime = customMime || mimeType;
     const filename = useMime.includes('mp4') ? 'audio.mp4' : 'audio.webm';
@@ -752,7 +769,7 @@
     const sttModels = isFinal
       ? ['whisper-large-v3', 'whisper-large-v3-turbo']
       : ['whisper-large-v3-turbo', 'whisper-large-v3'];
-    const langParam = langOverride !== null ? langOverride : (LANG_META[partnerLangSelect.value]?.whisper || '');
+    const langParam = langOverride !== null ? langOverride : srcLangSelect.value;
 
     let lastErr = '';
     for (let kOffset = 0; kOffset < keys.length; kOffset++) {
