@@ -3,69 +3,30 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>AI 跨平台多模型口譯機（單向同步精準版＋單句雙向對話）</title>
+  <title>AI 跨平台多模型口譯機</title>
   <style>
-    :root { --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --sub: #94a3b8; --accent: #38bdf8; --gemini: #a855f7; --danger: #ef4444; --emerald: #10b981; }
-    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif; }
+    :root { --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --sub: #94a3b8; --accent: #38bdf8; --gemini: #a855f7; --danger: #ef4444; }
+- { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
     body { margin: 0; background: var(--bg); color: var(--text); display: flex; flex-direction: column; height: 100dvh; }
     header { padding: 10px 12px; background: var(--card); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; border-bottom: 1px solid #334155; }
-    input, select { background: var(--bg); color: var(--text); border: 1px solid #475569; padding: 8px 10px; border-radius: 8px; font-size: 13px; }
-    .key-row, .lang-row { display: flex; gap: 6px; width: 100%; align-items: center; flex-wrap: wrap; }
-    .key-row input { flex: 1; min-width: 150px; }
-    .lang-row select { flex: 1; min-width: 110px; }
-    .swap-hint { font-size: 13px; font-weight: bold; color: var(--sub); flex-shrink: 0; }
-    #status { padding: 6px 14px; font-size: 12px; color: var(--accent); background: #020617; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-    .status-right { display: flex; align-items: center; gap: 8px; }
-    .history-btn { background: #1e293b; color: #f8fafc; border: 1px solid #475569; border-radius: 6px; padding: 3px 9px; font-size: 12px; font-weight: 600; cursor: pointer; }
-    .history-btn:hover { background: #334155; }
+    input, select { background: var(--bg); color: var(--text); border: 1px solid #475569; padding: 7px 9px; border-radius: 8px; font-size: 13px; }
+    .key-row { display: flex; gap: 6px; width: 100%; }
+    .key-row input { flex: 1; min-width: 0; }
+    select { flex: 1; }
+    #status { padding: 6px 14px; font-size: 12px; color: var(--accent); background: #020617; display: flex; justify-content: space-between; }
     #log { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
-    #log.dialog-only-mode { justify-content: center; padding: 16px; }
     .msg { background: var(--card); padding: 12px 14px; border-radius: 12px; border-left: 4px solid var(--gemini); transition: all 0.2s ease; }
-    .msg.mine { border-left-color: var(--emerald); padding: 16px 18px; border-radius: 16px; border-left-width: 6px; }
-    .msg.partner { border-left-color: var(--accent); padding: 16px 18px; border-radius: 16px; border-left-width: 6px; }
     .msg.draft { border-left-color: #64748b; background: #162032; }
-    .msg-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
     .orig { font-size: 13px; color: var(--sub); margin-bottom: 5px; line-height: 1.4; }
     .trans { font-size: 18px; font-weight: 600; line-height: 1.5; color: #fff; min-height: 27px; }
-    /* 雙向對話單句卡片：譯文放大到 28px */
-    .msg.mine .orig, .msg.partner .orig { font-size: 15px; margin-bottom: 10px; }
-    .msg.mine .trans, .msg.partner .trans { font-size: 28px; font-weight: 700; line-height: 1.4; }
-    .msg.draft .trans { color: #cbd5e1; font-weight: 500; font-size: 18px; }
+    .msg.draft .trans { color: #cbd5e1; font-weight: 500; }
     .badge { display: inline-block; font-size: 10px; padding: 1px 6px; border-radius: 4px; background: #334155; color: #94a3b8; margin-left: 6px; vertical-align: middle; }
     .msg:not(.draft) .badge { display: none; }
-    .speak-btn { flex-shrink: 0; background: #334155; color: #f8fafc; border: 1px solid #475569; border-radius: 8px; padding: 7px 11px; font-size: 13px; font-weight: 700; cursor: pointer; }
-    .speak-btn:hover { background: #475569; }
-    .speak-btn.speaking { background: var(--accent); color: #020617; border-color: var(--accent); }
-    footer { padding: 12px 14px; background: var(--card); border-top: 1px solid #334155; display: flex; flex-direction: column; gap: 8px; }
-    .dialog-row { display: flex; gap: 10px; }
-    .stream-row { display: flex; gap: 8px; align-items: center; }
-    button { padding: 12px; border: none; border-radius: 12px; font-size: 14px; font-weight: bold; cursor: pointer; }
-    button:disabled { opacity: 0.45; cursor: not-allowed; }
-    #mySpeakBtn, #partnerSpeakBtn { flex: 1; padding: 15px 12px; font-size: 16px; }
-    #mySpeakBtn { background: #059669; color: #fff; }
-    #partnerSpeakBtn { background: #0284c7; color: #fff; }
-    #mySpeakBtn.recording, #partnerSpeakBtn.recording { background: var(--danger); color: #fff; }
-    #toggleBtn { flex: 1; padding: 10px; font-size: 13px; background: linear-gradient(135deg, #38bdf8, #a855f7); color: #fff; }
+    footer { padding: 12px 16px; background: var(--card); border-top: 1px solid #334155; display: flex; gap: 10px; }
+    button { flex: 1; padding: 13px; border: none; border-radius: 12px; font-size: 16px; font-weight: bold; cursor: pointer; }
+    #toggleBtn { background: linear-gradient(135deg, #38bdf8, #a855f7); color: #fff; }
     #toggleBtn.recording { background: var(--danger); color: #fff; }
-    #clearBtn { background: #334155; color: var(--text); padding: 10px 14px; font-size: 13px; }
-
-    /* 歷史紀錄彈窗 */
-    #historyModal { display: none; position: fixed; inset: 0; background: rgba(2, 6, 23, 0.8); z-index: 50; align-items: center; justify-content: center; padding: 16px; }
-    #historyModal.open { display: flex; }
-    .modal-card { width: 100%; max-width: 640px; max-height: 82dvh; background: var(--card); border: 1px solid #475569; border-radius: 16px; display: flex; flex-direction: column; overflow: hidden; }
-    .modal-header { padding: 14px 16px; background: #0f172a; border-bottom: 1px solid #334155; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-    .modal-title { font-size: 15px; font-weight: 700; }
-    .modal-sub { font-size: 11px; color: var(--sub); }
-    .modal-actions { display: flex; gap: 6px; }
-    .modal-actions button { padding: 6px 10px; font-size: 12px; border-radius: 8px; }
-    #clearHistoryBtn { background: #7f1d1d; color: #fecaca; }
-    #closeHistoryBtn { background: #334155; color: #f8fafc; }
-    #historyList { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
-    .hist-item { background: #0f172a; border: 1px solid #334155; border-radius: 12px; padding: 12px; display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
-    .hist-meta { font-size: 11px; color: var(--sub); margin-bottom: 4px; }
-    .hist-orig { font-size: 13px; color: #cbd5e1; margin-bottom: 4px; }
-    .hist-trans { font-size: 17px; font-weight: 700; color: #fff; }
-    .hist-empty { text-align: center; color: var(--sub); padding: 36px 12px; font-size: 14px; }
+    #clearBtn { flex: 0 0 auto; background: #334155; color: var(--text); padding: 13px 16px; }
   </style>
 </head>
 <body>
@@ -75,112 +36,44 @@
     <input type="password" id="groqKey" placeholder="Groq Key (可逗號填多把 gsk_...)">
     <input type="password" id="geminiKey" placeholder="Gemini Key (可逗號填多把 AIza...)">
   </div>
-  <div class="lang-row">
-    <!-- 單向連續同步翻譯專用來源語系 -->
-    <select id="srcLang" title="連續同步翻譯來源語言">
-      <option value="ko" selected>單向聽寫：韓文 → 繁中</option>
-      <option value="">單向聽寫：自動偵測語言</option>
-      <option value="en">單向聽寫：英文 → 繁中</option>
-      <option value="ja">單向聽寫：日文 → 繁中</option>
-    </select>
-    <select id="noiseGate" style="max-width: 130px;">
-      <option value="16">靈敏度：高</option>
-      <option value="22" selected>靈敏度：中</option>
-      <option value="30">靈敏度：低</option>
-    </select>
-  </div>
-  <div class="lang-row">
-    <!-- 雙向對話專用語言 -->
-    <select id="myLang" title="雙向對話：我說的語言">
-      <option value="zh-TW" selected>雙向我說：繁體中文</option>
-      <option value="ko">雙向我說：韓文</option>
-      <option value="en">雙向我說：英文</option>
-      <option value="ja">雙向我說：日文</option>
-    </select>
-    <span class="swap-hint">⇄</span>
-    <select id="partnerLang" title="雙向對話：對方的語言">
-      <option value="ko" selected>雙向對方：韓文</option>
-      <option value="en">雙向對方：英文</option>
-      <option value="ja">雙向對方：日文</option>
-      <option value="zh-TW">雙向對方：繁體中文</option>
-    </select>
-  </div>
+  <select id="srcLang">
+    <option value="ko">韓文 → 繁中</option>
+    <option value="">自動偵測語言</option>
+    <option value="en">英文 → 繁中</option>
+    <option value="ja">日文 → 繁中</option>
+  </select>
+  <select id="noiseGate">
+    <option value="16">人聲靈敏度：高（防漏句）</option>
+    <option value="22">人聲靈敏度：中（一般室內）</option>
+    <option value="30">人聲靈敏度：低（現場吵雜）</option>
+  </select>
 </header>
 
 <div id="status">
-  <span id="statusText">待機中（單向聽寫語系已還原獨立設定；歷史紀錄 30 分鐘自動清除）</span>
-  <div class="status-right">
-    <span id="volMeter">人聲能量: 0</span>
-    <button class="history-btn" id="openHistoryBtn">📜 歷史 (<span id="histCount">0</span>)</button>
-  </div>
+  <span id="statusText">待機中（Gemini + Groq 跨平台自動交替版）</span>
+  <span id="volMeter">人聲能量: 0</span>
 </div>
 
 <div id="log"></div>
 
 <footer>
-  <div class="dialog-row">
-    <button id="mySpeakBtn">🎤 我來說（翻給對方）</button>
-    <button id="partnerSpeakBtn">🎧 對方說（翻給我聽）</button>
-  </div>
-  <div class="stream-row">
-    <button id="toggleBtn">連續同步翻譯（單向監聽）</button>
-    <button id="clearBtn">清空畫面</button>
-  </div>
+  <button id="toggleBtn">開始同步翻譯</button>
+  <button id="clearBtn">清空</button>
 </footer>
-
-<div id="historyModal" role="dialog" aria-modal="true">
-  <div class="modal-card">
-    <div class="modal-header">
-      <div>
-        <div class="modal-title">📜 翻譯歷史紀錄</div>
-        <div class="modal-sub">超過 30 分鐘的紀錄會自動刪除以節省空間</div>
-      </div>
-      <div class="modal-actions">
-        <button id="clearHistoryBtn">全部刪除</button>
-        <button id="closeHistoryBtn">關閉</button>
-      </div>
-    </div>
-    <div id="historyList"></div>
-  </div>
-</div>
 
 <script>
   const groqKeyInput = document.getElementById('groqKey');
   const geminiKeyInput = document.getElementById('geminiKey');
   const srcLangSelect = document.getElementById('srcLang');
-  const myLangSelect = document.getElementById('myLang');
-  const partnerLangSelect = document.getElementById('partnerLang');
   const noiseGateSelect = document.getElementById('noiseGate');
-  const mySpeakBtn = document.getElementById('mySpeakBtn');
-  const partnerSpeakBtn = document.getElementById('partnerSpeakBtn');
   const toggleBtn = document.getElementById('toggleBtn');
   const clearBtn = document.getElementById('clearBtn');
   const statusText = document.getElementById('statusText');
   const volMeter = document.getElementById('volMeter');
   const logDiv = document.getElementById('log');
-  const openHistoryBtn = document.getElementById('openHistoryBtn');
-  const histCountEl = document.getElementById('histCount');
-  const historyModal = document.getElementById('historyModal');
-  const historyList = document.getElementById('historyList');
-  const clearHistoryBtn = document.getElementById('clearHistoryBtn');
-  const closeHistoryBtn = document.getElementById('closeHistoryBtn');
-
-  const HISTORY_STORAGE_KEY = 'ai_interpreter_history_v1';
-  const HISTORY_TTL_MS = 30 * 60 * 1000;
-
-  const LANG_META = {
-    'zh-TW': { whisper: 'zh', tts: 'zh-TW', label: '繁體中文' },
-    'ko':    { whisper: 'ko', tts: 'ko-KR', label: '韓文' },
-    'en':    { whisper: 'en', tts: 'en-US', label: '英文' },
-    'ja':    { whisper: 'ja', tts: 'ja-JP', label: '日文' }
-  };
 
   groqKeyInput.value = localStorage.getItem('groq_api_key') || '';
   geminiKeyInput.value = localStorage.getItem('gemini_api_key') || '';
-  srcLangSelect.value = localStorage.getItem('stream_src_lang') ?? 'ko';
-  myLangSelect.value = localStorage.getItem('dialog_my_lang') || 'zh-TW';
-  partnerLangSelect.value = localStorage.getItem('dialog_partner_lang') || 'ko';
-
   groqKeyInput.addEventListener('change', () => {
     localStorage.setItem('groq_api_key', groqKeyInput.value.trim());
     cachedGroqChatModels = null;
@@ -189,122 +82,31 @@
     localStorage.setItem('gemini_api_key', geminiKeyInput.value.trim());
     cachedGeminiModels = null;
   });
-  srcLangSelect.addEventListener('change', () => localStorage.setItem('stream_src_lang', srcLangSelect.value));
-  myLangSelect.addEventListener('change', () => localStorage.setItem('dialog_my_lang', myLangSelect.value));
-  partnerLangSelect.addEventListener('change', () => localStorage.setItem('dialog_partner_lang', partnerLangSelect.value));
 
+  // 支援逗號分隔多把金鑰自動輪詢
   let groqKeyIdx = 0;
   let geminiKeyIdx = 0;
-  function getGroqKeys() { return groqKeyInput.value.split(',').map(k => k.trim()).filter(Boolean); }
-  function getGeminiKeys() { return geminiKeyInput.value.split(',').map(k => k.trim()).filter(Boolean); }
-
-  function loadValidHistory() {
-    const now = Date.now();
-    let list = [];
-    try {
-      list = JSON.parse(localStorage.getItem(HISTORY_STORAGE_KEY) || '[]');
-      if (!Array.isArray(list)) list = [];
-    } catch (e) {
-      list = [];
-    }
-    const filtered = list.filter(item => item && typeof item.savedAt === 'number' && (now - item.savedAt) < HISTORY_TTL_MS);
-    if (filtered.length !== list.length) {
-      localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(filtered));
-    }
-    histCountEl.textContent = String(filtered.length);
-    return filtered;
+  function getGroqKeys() {
+    return groqKeyInput.value.split(',').map(k => k.trim()).filter(Boolean);
+  }
+  function getGeminiKeys() {
+    return geminiKeyInput.value.split(',').map(k => k.trim()).filter(Boolean);
+  }
+  function nextGroqKey() {
+    const keys = getGroqKeys();
+    if (!keys.length) return '';
+    const k = keys[groqKeyIdx % keys.length];
+    groqKeyIdx++;
+    return k;
+  }
+  function nextGeminiKey() {
+    const keys = getGeminiKeys();
+    if (!keys.length) return '';
+    const k = keys[geminiKeyIdx % keys.length];
+    geminiKeyIdx++;
+    return k;
   }
 
-  function addHistoryEntry(entry) {
-    const list = loadValidHistory();
-    list.unshift({
-      id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      savedAt: Date.now(),
-      tag: entry.tag || '',
-      orig: entry.orig || '',
-      trans: entry.trans || '',
-      langCode: entry.langCode || 'zh-TW'
-    });
-    localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(list));
-    histCountEl.textContent = String(list.length);
-    if (historyModal.classList.contains('open')) renderHistoryModal();
-  }
-
-  function renderHistoryModal() {
-    const list = loadValidHistory();
-    historyList.innerHTML = '';
-    if (!list.length) {
-      historyList.innerHTML = '<div class="hist-empty">目前沒有 30 分鐘內的翻譯歷史紀錄</div>';
-      return;
-    }
-    list.forEach(item => {
-      const minsAgo = Math.max(0, Math.floor((Date.now() - item.savedAt) / 60000));
-      const remMins = Math.max(1, 30 - minsAgo);
-      const timeStr = new Date(item.savedAt).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-      const row = document.createElement('div');
-      row.className = 'hist-item';
-      row.innerHTML = `
-        <div style="flex:1;min-width:0;">
-          <div class="hist-meta">${timeStr} ・ ${escapeHtml(item.tag)}（約 ${remMins} 分鐘後自動清除）</div>
-          <div class="hist-orig">${escapeHtml(item.orig)}</div>
-          <div class="hist-trans">${escapeHtml(item.trans)}</div>
-        </div>
-        <button class="speak-btn" title="播放譯文">🔊 播放</button>
-      `;
-      const btn = row.querySelector('.speak-btn');
-      btn.onclick = () => speakText(item.trans, item.langCode, btn);
-      historyList.appendChild(row);
-    });
-  }
-
-  openHistoryBtn.onclick = () => {
-    renderHistoryModal();
-    historyModal.classList.add('open');
-  };
-  closeHistoryBtn.onclick = () => historyModal.classList.remove('open');
-  historyModal.addEventListener('click', e => {
-    if (e.target === historyModal) historyModal.classList.remove('open');
-  });
-  clearHistoryBtn.onclick = () => {
-    localStorage.removeItem(HISTORY_STORAGE_KEY);
-    histCountEl.textContent = '0';
-    renderHistoryModal();
-  };
-
-  setInterval(() => {
-    loadValidHistory();
-    if (historyModal.classList.contains('open')) renderHistoryModal();
-  }, 60000);
-  loadValidHistory();
-
-  function speakText(text, langCode, btnEl) {
-    if (!text) return;
-    if (!('speechSynthesis' in window)) {
-      return alert('此瀏覽器不支援內建語音播放');
-    }
-    const alreadySpeaking = window.speechSynthesis.speaking && btnEl?.classList.contains('speaking');
-    window.speechSynthesis.cancel();
-    document.querySelectorAll('.speak-btn.speaking').forEach(b => b.classList.remove('speaking'));
-    if (alreadySpeaking) return;
-
-    const utter = new SpeechSynthesisUtterance(text);
-    utter.lang = LANG_META[langCode]?.tts || langCode || 'ko-KR';
-    utter.rate = 1.0;
-
-    const voices = window.speechSynthesis.getVoices();
-    const matched = voices.find(v => v.lang.toLowerCase().startsWith(utter.lang.slice(0, 2).toLowerCase()));
-    if (matched) utter.voice = matched;
-
-    if (btnEl) btnEl.classList.add('speaking');
-    utter.onend = () => { if (btnEl) btnEl.classList.remove('speaking'); };
-    utter.onerror = () => { if (btnEl) btnEl.classList.remove('speaking'); };
-    window.speechSynthesis.speak(utter);
-  }
-  if ('speechSynthesis' in window) {
-    window.speechSynthesis.getVoices();
-  }
-
-  // 連續同步翻譯狀態
   let isRunning = false;
   let audioCtx, analyser, mediaStream, mediaRecorder;
   let mimeType = 'audio/webm';
@@ -324,209 +126,22 @@
   let cachedGroqChatModels = null;
   let finalQueue = Promise.resolve();
 
-  // 雙向對話單次錄音狀態
-  let dialogRecorder = null;
-  let dialogStream = null;
-  let dialogChunks = [];
-  let dialogDirection = null;
-
   const SLICE_MS = 200;
   const PAUSE_END_MS = 650;
-  const DRAFT_INTERVAL = 3500;
+  const DRAFT_INTERVAL = 3500;   // 講長句超過 3.5 秒先出草稿，減少頻繁請求觸發限流
   const MAX_SENTENCE_MS = 10000;
 
-  clearBtn.onclick = () => {
-    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-    logDiv.innerHTML = '';
-    logDiv.classList.remove('dialog-only-mode');
-    historyPairs = [];
-    currentCard = null;
-  };
+  clearBtn.onclick = () => { logDiv.innerHTML = ''; historyPairs = []; currentCard = null; };
 
-  function hasRequiredKeys() {
-    if (!getGroqKeys().length || !getGeminiKeys().length) {
-      alert('請先在上方貼上 Groq Key (gsk_...) 與 Gemini Key (AIza...)！');
-      return false;
-    }
-    return true;
-  }
-
-  mySpeakBtn.onclick = () => toggleDialogTurn('mine');
-  partnerSpeakBtn.onclick = () => toggleDialogTurn('partner');
-
-  async function toggleDialogTurn(dir) {
-    if (!hasRequiredKeys()) return;
-
-    if (dialogRecorder && dialogRecorder.state === 'recording' && dialogDirection === dir) {
-      dialogRecorder.stop();
-      return;
-    }
-    if (dialogRecorder && dialogRecorder.state === 'recording') {
-      dialogRecorder.stop();
-    }
-    if (isRunning) stopRecording();
-
-    try {
-      dialogStream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
-      });
-      const dMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-        ? 'audio/webm;codecs=opus'
-        : (MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4');
-
-      dialogChunks = [];
-      dialogDirection = dir;
-      dialogRecorder = new MediaRecorder(dialogStream, { mimeType: dMime });
-      dialogRecorder.ondataavailable = e => { if (e.data && e.data.size > 0) dialogChunks.push(e.data); };
-      dialogRecorder.onstop = async () => {
-        if (dialogStream) dialogStream.getTracks().forEach(t => t.stop());
-        const activeBtn = dir === 'mine' ? mySpeakBtn : partnerSpeakBtn;
-        activeBtn.classList.remove('recording');
-        activeBtn.textContent = dir === 'mine' ? '🎤 我來說（翻給對方）' : '🎧 對方說（翻給我聽）';
-
-        const blob = new Blob(dialogChunks, { type: dMime });
-        dialogChunks = [];
-        const currentDir = dialogDirection;
-        dialogDirection = null;
-
-        if (blob.size < 1500) {
-          statusText.textContent = '錄音時間太短，未偵測到完整語句';
-          return;
-        }
-        await handleDialogUtterance(blob, dMime, currentDir);
-      };
-
-      dialogRecorder.start();
-      const activeBtn = dir === 'mine' ? mySpeakBtn : partnerSpeakBtn;
-      activeBtn.classList.add('recording');
-      activeBtn.textContent = '⏹ 講完點此送出翻譯';
-      const srcLabel = dir === 'mine' ? LANG_META[myLangSelect.value].label : LANG_META[partnerLangSelect.value].label;
-      statusText.textContent = `正在錄音（${srcLabel}）...講完再按一下即可翻譯`;
-    } catch (err) {
-      alert('無法開啟麥克風：\n' + err.message);
-    }
-  }
-
-  async function handleDialogUtterance(blob, dMime, dir) {
-    const srcCode = dir === 'mine' ? myLangSelect.value : partnerLangSelect.value;
-    const tgtCode = dir === 'mine' ? partnerLangSelect.value : myLangSelect.value;
-    const srcLabel = LANG_META[srcCode].label;
-    const tgtLabel = LANG_META[tgtCode].label;
-    const tagPrefix = dir === 'mine' ? `[我・${srcLabel} → ${tgtLabel}]` : `[對方・${srcLabel} → ${tgtLabel}]`;
-
-    // 雙向對話單句模式：僅保留當下這一句
-    logDiv.innerHTML = '';
-    logDiv.classList.add('dialog-only-mode');
-    const card = document.createElement('div');
-    card.className = `msg ${dir}`;
-    card.innerHTML = `
-      <div class="msg-head">
-        <div style="flex:1;min-width:0;">
-          <div class="orig">${escapeHtml(tagPrefix)} 辨識中...</div>
-          <div class="trans">...</div>
-        </div>
-        <button class="speak-btn" title="播放譯文語音">🔊 播放</button>
-      </div>
-    `;
-    const origEl = card.querySelector('.orig');
-    const transEl = card.querySelector('.trans');
-    const speakBtn = card.querySelector('.speak-btn');
-    logDiv.appendChild(card);
-
-    try {
-      statusText.textContent = `正在辨識${srcLabel}並翻成${tgtLabel}...`;
-      const origText = await transcribeWithGroqPool(blob, true, dMime, LANG_META[srcCode].whisper);
-      origEl.textContent = `${tagPrefix} ${origText}`;
-      if (!origText) {
-        transEl.textContent = '(未辨識到清楚語音)';
-        return;
-      }
-
-      const translated = await translateSingleUtterance(origText, srcLabel, tgtLabel);
-      transEl.textContent = translated;
-      speakBtn.onclick = () => speakText(translated, tgtCode, speakBtn);
-
-      addHistoryEntry({
-        tag: tagPrefix,
-        orig: origText,
-        trans: translated,
-        langCode: tgtCode
-      });
-      statusText.textContent = `已完成（${srcLabel} → ${tgtLabel}），可按「🔊 播放」朗讀`;
-    } catch (err) {
-      transEl.textContent = `(翻譯失敗: ${err.message})`;
-      transEl.style.color = '#f87171';
-      statusText.textContent = '發生錯誤';
-    }
-  }
-
-  async function translateSingleUtterance(origText, srcLabel, tgtLabel) {
-    const prompt = `請將以下這一句「${srcLabel}」口語內容，修正同音錯字並自然流暢地翻譯成「${tgtLabel}」（適合直接口頭唸出來溝通的語氣）。只輸出這一句的翻譯結果本身，不要加任何說明、前文或引號：\n${origText}`;
-
-    const gemKeys = getGeminiKeys();
-    const startGemIdx = geminiKeyIdx++;
-    for (let kOffset = 0; kOffset < gemKeys.length; kOffset++) {
-      const gKey = gemKeys[(startGemIdx + kOffset) % gemKeys.length];
-      const gemModels = await getAllGeminiModels(gKey);
-      for (const model of gemModels) {
-        try {
-          const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(gKey)}`;
-          const bodyPayload = {
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: { temperature: 0.2 }
-          };
-          if (/2\.5|3\./.test(model)) {
-            bodyPayload.generationConfig.thinkingConfig = { thinkingBudget: 0 };
-          }
-          const res = await fetch(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(bodyPayload)
-          });
-          if (!res.ok) continue;
-          const data = await res.json();
-          const out = (data.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
-          if (out) return out;
-        } catch (e) {}
-      }
-    }
-
-    const grqKeys = getGroqKeys();
-    const startGrqIdx = groqKeyIdx++;
-    for (let kOffset = 0; kOffset < grqKeys.length; kOffset++) {
-      const qKey = grqKeys[(startGrqIdx + kOffset) % grqKeys.length];
-      const grqModels = await getAllGroqChatModels(qKey);
-      for (const model of grqModels) {
-        try {
-          const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-            method: 'POST',
-            headers: { 'Authorization': `Bearer ${qKey}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              model,
-              temperature: 0.2,
-              messages: [
-                { role: 'system', content: `你是即時雙向口譯員，只針對當下這一句輸出${tgtLabel}譯文本身。` },
-                { role: 'user', content: prompt }
-              ]
-            })
-          });
-          if (!res.ok) continue;
-          const data = await res.json();
-          const out = (data.choices?.[0]?.message?.content || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim();
-          if (out) return out;
-        } catch (e) {}
-      }
-    }
-    throw new Error('所有翻譯模型額度暫滿');
-  }
-
-  // 連續同步翻譯（單向監聽）
   toggleBtn.onclick = async () => {
-    if (!hasRequiredKeys()) return;
+    if (!getGroqKeys().length || !getGeminiKeys().length) {
+      return alert('請先在上方貼上 Groq Key (gsk_...) 與 Gemini Key (AIza...)！');
+    }
     if (isRunning) stopRecording();
     else await startRecording();
   };
 
+  // 查詢所有可用的 Gemini 文字模型（不限單一版本，全部納入輪替池）
   async function getAllGeminiModels(key) {
     if (cachedGeminiModels && cachedGeminiModels.length) return cachedGeminiModels;
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`);
@@ -538,6 +153,7 @@
       .map(m => m.name.replace('models/', ''))
       .filter(id => /gemini/i.test(id) && !/image|audio|tts|thinking|embedding|aqa|pro-vision/i.test(id));
 
+    // 優先排序：2.5-flash -> 各版 flash-lite -> 其他 flash
     models.sort((a, b) => {
       const score = id => {
         if (/2\.5-flash$/.test(id)) return 1;
@@ -552,6 +168,7 @@
     return cachedGeminiModels;
   }
 
+  // 查詢你 Groq 帳號有權限使用的文字大模型（作為 Gemini 滿載時的自動備援引擎）
   async function getAllGroqChatModels(key) {
     if (cachedGroqChatModels && cachedGroqChatModels.length) return cachedGroqChatModels;
     try {
@@ -573,7 +190,6 @@
 
   async function startRecording() {
     try {
-      logDiv.classList.remove('dialog-only-mode');
       statusText.textContent = '正在連線並載入多模型池...';
       const gModels = await getAllGeminiModels(getGeminiKeys()[0]);
       const qModels = await getAllGroqChatModels(getGroqKeys()[0]);
@@ -594,7 +210,7 @@
       currentCard = null;
       isRunning = true;
 
-      toggleBtn.textContent = '停止連續翻譯';
+      toggleBtn.textContent = '停止翻譯';
       toggleBtn.classList.add('recording');
       statusText.textContent = `聆聽中 (${gModels.length + qModels.length} 個模型待命)`;
 
@@ -616,7 +232,7 @@
     if (mediaStream) mediaStream.getTracks().forEach(t => t.stop());
     if (audioCtx) audioCtx.close();
     if (wakeLock) { wakeLock.release(); wakeLock = null; }
-    toggleBtn.textContent = '連續同步翻譯（單向監聽）';
+    toggleBtn.textContent = '開始同步翻譯';
     toggleBtn.classList.remove('recording');
     statusText.textContent = '已停止';
     volMeter.textContent = '人聲能量: 0';
@@ -665,15 +281,7 @@
     const card = document.createElement('div');
     card.className = isDraft ? 'msg draft' : 'msg';
     card.dataset.finalized = 'false';
-    card.innerHTML = `
-      <div class="msg-head">
-        <div style="flex:1;min-width:0;">
-          <div class="orig"></div>
-          <div class="trans">...</div>
-        </div>
-        <button class="speak-btn" title="播放譯文語音">🔊 播放</button>
-      </div>
-    `;
+    card.innerHTML = `<div class="orig"></div><div class="trans">...</div>`;
     logDiv.appendChild(card);
     logDiv.scrollTop = logDiv.scrollHeight;
     return card;
@@ -760,16 +368,14 @@
     return false;
   }
 
-  // 還原：單向聽寫預設使用獨立的 srcLangSelect.value，不受雙向對話的 partnerLang 影響
-  async function transcribeWithGroqPool(blob, isFinal, customMime = null, langOverride = null) {
-    const useMime = customMime || mimeType;
-    const filename = useMime.includes('mp4') ? 'audio.mp4' : 'audio.webm';
+  // 聽寫引擎：輪詢所有 Groq Key × 雙 Whisper 模型
+  async function transcribeWithGroqPool(blob, isFinal) {
+    const filename = mimeType.includes('mp4') ? 'audio.mp4' : 'audio.webm';
     const keys = getGroqKeys();
     const startIdx = groqKeyIdx++;
     const sttModels = isFinal
       ? ['whisper-large-v3', 'whisper-large-v3-turbo']
       : ['whisper-large-v3-turbo', 'whisper-large-v3'];
-    const langParam = langOverride !== null ? langOverride : srcLangSelect.value;
 
     let lastErr = '';
     for (let kOffset = 0; kOffset < keys.length; kOffset++) {
@@ -779,7 +385,7 @@
         formData.append('file', blob, filename);
         formData.append('model', model);
         formData.append('response_format', 'json');
-        if (langParam) formData.append('language', langParam);
+        if (srcLangSelect.value) formData.append('language', srcLangSelect.value);
 
         const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
           method: 'POST',
@@ -794,6 +400,7 @@
     throw new Error(`聽寫額度暫滿: ${lastErr}`);
   }
 
+  // 呼叫單一 Gemini 模型串流翻譯
   async function tryGeminiStream(geminiKey, model, promptText, isFinal, card, transEl) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
@@ -816,7 +423,7 @@
 
       if (!res.ok) {
         clearTimeout(timer);
-        return null;
+        return null; // 遇到 429 限流或無權限立刻返回 null，交棒給下一個模型
       }
 
       const reader = res.body.getReader();
@@ -860,6 +467,7 @@
     }
   }
 
+  // 呼叫單一 Groq 大模型串流翻譯（Gemini 全數滿載時的無縫備援）
   async function tryGroqStream(groqKey, model, systemPrompt, userPrompt, isFinal, card, transEl) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
@@ -927,6 +535,7 @@
     }
   }
 
+  // 跨平台總調度器：輪詢所有 Gemini Key & 模型 -> 自動無縫接力 Groq 大模型池
   async function translateWithMultiEngine(originalText, isFinal, card, transEl) {
     const contextBlock = historyPairs.length
       ? `【前文對話紀錄（僅供理解主詞與前後呼應，絕對不要重複翻譯）】\n` +
@@ -940,11 +549,13 @@
     const userPrompt = `${contextBlock}【最新發言原文】\n${originalText}`;
     const fullGeminiPrompt = `${systemPrompt}\n\n${userPrompt}`;
 
+    // 1. 先輪詢所有 Gemini Key 與其底下的可用模型
     const gemKeys = getGeminiKeys();
     const startGemIdx = geminiKeyIdx++;
     for (let kOffset = 0; kOffset < gemKeys.length; kOffset++) {
       const gKey = gemKeys[(startGemIdx + kOffset) % gemKeys.length];
       const gemModels = await getAllGeminiModels(gKey);
+      // 草稿優先挑 lite 模型把主力額度留給定稿
       const orderedModels = isFinal
         ? gemModels
         : [...gemModels].sort((a, b) => (/lite/.test(b) ? 1 : 0) - (/lite/.test(a) ? 1 : 0));
@@ -955,6 +566,7 @@
       }
     }
 
+    // 2. 若 Gemini 全部達到每分鐘 15 次上限，0.01 秒自動切到 Groq 帳號的大語言模型接力！
     const grqKeys = getGroqKeys();
     const startGrqIdx = groqKeyIdx++;
     for (let kOffset = 0; kOffset < grqKeys.length; kOffset++) {
@@ -984,7 +596,6 @@
       card.style.display = 'block';
       const origEl = card.querySelector('.orig');
       const transEl = card.querySelector('.trans');
-      const speakBtn = card.querySelector('.speak-btn');
 
       if (!isFinal) {
         origEl.innerHTML = `${escapeHtml(originalText)}<span class="badge">草稿修正中</span>`;
@@ -998,13 +609,6 @@
           try {
             const result = await translateWithMultiEngine(originalText, true, card, transEl);
             if (result) {
-              speakBtn.onclick = () => speakText(result.text, 'zh-TW', speakBtn);
-              addHistoryEntry({
-                tag: '[連續同步翻譯]',
-                orig: originalText,
-                trans: result.text,
-                langCode: 'zh-TW'
-              });
               historyPairs.push({ orig: originalText, trans: result.text });
               if (historyPairs.length > 4) historyPairs.shift();
               if (isRunning) statusText.textContent = `聆聽中 (${result.model})`;
@@ -1032,4 +636,4 @@
   }
 </script>
 </body>
-</html>
+</html> 他還是很常常請求太多次，導致錯誤，但準確度和速度我很滿意，所以我決定用其他帳號多申請幾個ai，告訴我具體執行方法
