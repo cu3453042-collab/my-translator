@@ -30,7 +30,6 @@
   </style>
 </head>
 <body>
-
 <header>
   <div class="key-row">
     <input type="password" id="groqKey" placeholder="Groq Key (可逗號填多把 gsk_...)">
@@ -42,38 +41,45 @@
     <option value="en">英文 → 繁中</option>
     <option value="ja">日文 → 繁中</option>
   </select>
+  <select id="sttEngine">
+    <option value="groq">聽寫：Groq Whisper</option>
+    <option value="gemini">聽寫：Gemini 多模態音訊</option>
+    <option value="auto">聽寫：自動 (Groq → Gemini)</option>
+  </select>
   <select id="noiseGate">
     <option value="16">人聲靈敏度：高（防漏句）</option>
     <option value="22">人聲靈敏度：中（一般室內）</option>
     <option value="30">人聲靈敏度：低（現場吵雜）</option>
   </select>
 </header>
-
 <div id="status">
   <span id="statusText">待機中（Gemini + Groq 跨平台自動交替版）</span>
   <span id="volMeter">人聲能量: 0</span>
 </div>
-
 <div id="log"></div>
-
 <footer>
   <button id="toggleBtn">開始同步翻譯</button>
   <button id="clearBtn">清空</button>
 </footer>
-
 <script>
   const groqKeyInput = document.getElementById('groqKey');
   const geminiKeyInput = document.getElementById('geminiKey');
   const srcLangSelect = document.getElementById('srcLang');
+  const sttEngineSelect = document.getElementById('sttEngine');
   const noiseGateSelect = document.getElementById('noiseGate');
   const toggleBtn = document.getElementById('toggleBtn');
   const clearBtn = document.getElementById('clearBtn');
   const statusText = document.getElementById('statusText');
   const volMeter = document.getElementById('volMeter');
   const logDiv = document.getElementById('log');
-
   groqKeyInput.value = localStorage.getItem('groq_api_key') || '';
   geminiKeyInput.value = localStorage.getItem('gemini_api_key') || '';
+  if (localStorage.getItem('stt_engine_choice')) {
+    sttEngineSelect.value = localStorage.getItem('stt_engine_choice');
+  }
+  sttEngineSelect.addEventListener('change', () => {
+    localStorage.setItem('stt_engine_choice', sttEngineSelect.value);
+  });
   groqKeyInput.addEventListener('change', () => {
     localStorage.setItem('groq_api_key', groqKeyInput.value.trim());
     cachedGroqChatModels = null;
@@ -82,7 +88,6 @@
     localStorage.setItem('gemini_api_key', geminiKeyInput.value.trim());
     cachedGeminiModels = null;
   });
-
   // 支援逗號分隔多把金鑰自動輪詢
   let groqKeyIdx = 0;
   let geminiKeyIdx = 0;
@@ -106,7 +111,6 @@
     geminiKeyIdx++;
     return k;
   }
-
   let isRunning = false;
   let audioCtx, analyser, mediaStream, mediaRecorder;
   let mimeType = 'audio/webm';
@@ -125,34 +129,32 @@
   let cachedGeminiModels = null;
   let cachedGroqChatModels = null;
   let finalQueue = Promise.resolve();
-
   const SLICE_MS = 200;
   const PAUSE_END_MS = 650;
   const DRAFT_INTERVAL = 3500;   // 講長句超過 3.5 秒先出草稿，減少頻繁請求觸發限流
   const MAX_SENTENCE_MS = 10000;
-
   clearBtn.onclick = () => { logDiv.innerHTML = ''; historyPairs = []; currentCard = null; };
-
   toggleBtn.onclick = async () => {
-    if (!getGroqKeys().length || !getGeminiKeys().length) {
-      return alert('請先在上方貼上 Groq Key (gsk_...) 與 Gemini Key (AIza...)！');
+    const engine = sttEngineSelect.value;
+    if (!getGeminiKeys().length) {
+      return alert('請先在上方貼上 Gemini Key (AIza...)！');
+    }
+    if (engine === 'groq' && !getGroqKeys().length) {
+      return alert('你選擇了 Groq Whisper 聽寫，請先貼上 Groq Key (gsk_...)，或改選「Gemini 多模態音訊」！');
     }
     if (isRunning) stopRecording();
     else await startRecording();
   };
-
   // 查詢所有可用的 Gemini 文字模型（不限單一版本，全部納入輪替池）
   async function getAllGeminiModels(key) {
     if (cachedGeminiModels && cachedGeminiModels.length) return cachedGeminiModels;
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`);
     const data = await res.json();
     if (!res.ok) throw new Error(data.error?.message || 'Gemini Key 無效');
-
     const models = (data.models || [])
       .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
       .map(m => m.name.replace('models/', ''))
       .filter(id => /gemini/i.test(id) && !/image|audio|tts|thinking|embedding|aqa|pro-vision/i.test(id));
-
     // 優先排序：2.5-flash -> 各版 flash-lite -> 其他 flash
     models.sort((a, b) => {
       const score = id => {
@@ -163,11 +165,9 @@
       };
       return score(a) - score(b);
     });
-
     cachedGeminiModels = models;
     return cachedGeminiModels;
   }
-
   // 查詢你 Groq 帳號有權限使用的文字大模型（作為 Gemini 滿載時的自動備援引擎）
   async function getAllGroqChatModels(key) {
     if (cachedGroqChatModels && cachedGroqChatModels.length) return cachedGroqChatModels;
@@ -187,13 +187,11 @@
       return [];
     }
   }
-
   async function startRecording() {
     try {
       statusText.textContent = '正在連線並載入多模型池...';
       const gModels = await getAllGeminiModels(getGeminiKeys()[0]);
-      const qModels = await getAllGroqChatModels(getGroqKeys()[0]);
-
+      const qModels = getGroqKeys().length ? await getAllGroqChatModels(getGroqKeys()[0]) : [];
       mediaStream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true }
       });
@@ -202,22 +200,18 @@
       analyser = audioCtx.createAnalyser();
       analyser.fftSize = 1024;
       source.connect(analyser);
-
       headerChunk = null;
       preRollBuffer = [];
       activeSpeechChunks = [];
       isSpeaking = false;
       currentCard = null;
       isRunning = true;
-
       toggleBtn.textContent = '停止翻譯';
       toggleBtn.classList.add('recording');
       statusText.textContent = `聆聽中 (${gModels.length + qModels.length} 個模型待命)`;
-
       if ('wakeLock' in navigator) {
         try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
       }
-
       startContinuousRecorder();
       monitorVoiceBand();
     } catch (err) {
@@ -225,7 +219,6 @@
       alert('啟動失敗：\n' + err.message);
     }
   }
-
   function stopRecording() {
     isRunning = false;
     if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop();
@@ -237,12 +230,10 @@
     statusText.textContent = '已停止';
     volMeter.textContent = '人聲能量: 0';
   }
-
   function startContinuousRecorder() {
     mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
       ? 'audio/webm;codecs=opus'
       : (MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4');
-
     mediaRecorder = new MediaRecorder(mediaStream, { mimeType });
     mediaRecorder.ondataavailable = e => {
       if (!e.data || e.data.size === 0) return;
@@ -259,16 +250,13 @@
     };
     mediaRecorder.start(SLICE_MS);
   }
-
   function getVoiceBandEnergy() {
     const bufferLength = analyser.frequencyBinCount;
     const data = new Uint8Array(bufferLength);
     analyser.getByteFrequencyData(data);
-
     const nyquist = audioCtx.sampleRate / 2;
     const startBin = Math.floor((300 / nyquist) * bufferLength);
     const endBin = Math.min(bufferLength - 1, Math.floor((3400 / nyquist) * bufferLength));
-
     let sum = 0, count = 0;
     for (let i = startBin; i <= endBin; i++) {
       sum += data[i];
@@ -276,7 +264,6 @@
     }
     return count > 0 ? sum / count : 0;
   }
-
   function createSentenceCard(isDraft) {
     const card = document.createElement('div');
     card.className = isDraft ? 'msg draft' : 'msg';
@@ -286,46 +273,38 @@
     logDiv.scrollTop = logDiv.scrollHeight;
     return card;
   }
-
   function triggerDraftUpdate(spokeDuration) {
     if (!headerChunk || activeSpeechChunks.length < 4 || isDraftBusy) return;
     const snapshotBlob = new Blob([headerChunk, ...activeSpeechChunks], { type: mimeType });
     if (snapshotBlob.size < 2500) return;
-
     if (!currentCard) {
       currentCard = createSentenceCard(true);
       currentCard.style.display = 'none';
     }
     processSentence(snapshotBlob, spokeDuration, false, currentCard, sentenceSeq);
   }
-
   function finalizeSentence(spokeDuration) {
     if (!headerChunk || activeSpeechChunks.length === 0) return;
     const finalBlob = new Blob([headerChunk, ...activeSpeechChunks], { type: mimeType });
     const cardToFinalize = currentCard || createSentenceCard(false);
     if (!currentCard) cardToFinalize.style.display = 'none';
-
     activeSpeechChunks = [];
     preRollBuffer = [];
     isSpeaking = false;
     currentCard = null;
     const seq = sentenceSeq++;
-
     if (finalBlob.size > 2000 && spokeDuration > 550) {
       processSentence(finalBlob, spokeDuration, true, cardToFinalize, seq);
     } else if (cardToFinalize.dataset.finalized !== 'true') {
       cardToFinalize.remove();
     }
   }
-
   function monitorVoiceBand() {
     if (!isRunning) return;
     const voiceEnergy = getVoiceBandEnergy();
     volMeter.textContent = `人聲能量: ${Math.round(voiceEnergy)}`;
-
     const threshold = Number(noiseGateSelect.value);
     const now = Date.now();
-
     if (voiceEnergy > threshold) {
       if (!isSpeaking) {
         isSpeaking = true;
@@ -337,11 +316,9 @@
       }
       silenceStart = now;
     }
-
     if (isSpeaking) {
       const silentFor = now - silenceStart;
       const spokeFor = now - speechStart;
-
       if (silentFor > PAUSE_END_MS || spokeFor > MAX_SENTENCE_MS) {
         statusText.textContent = '句尾精修定稿中...';
         finalizeSentence(spokeFor);
@@ -351,10 +328,8 @@
         triggerDraftUpdate(spokeFor);
       }
     }
-
     requestAnimationFrame(monitorVoiceBand);
   }
-
   function isWhisperHallucination(text, durationMs) {
     const clean = text.replace(/[.。,，!！?？\s]/g, '');
     if (clean.length < 2) return true;
@@ -367,8 +342,15 @@
     }
     return false;
   }
-
-  // 聽寫引擎：輪詢所有 Groq Key × 雙 Whisper 模型
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(reader.result.split(',')[1]);
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+  }
+  // 聽寫引擎 1：輪詢所有 Groq Key × 雙 Whisper 模型
   async function transcribeWithGroqPool(blob, isFinal) {
     const filename = mimeType.includes('mp4') ? 'audio.mp4' : 'audio.webm';
     const keys = getGroqKeys();
@@ -376,7 +358,6 @@
     const sttModels = isFinal
       ? ['whisper-large-v3', 'whisper-large-v3-turbo']
       : ['whisper-large-v3-turbo', 'whisper-large-v3'];
-
     let lastErr = '';
     for (let kOffset = 0; kOffset < keys.length; kOffset++) {
       const key = keys[(startIdx + kOffset) % keys.length];
@@ -386,7 +367,6 @@
         formData.append('model', model);
         formData.append('response_format', 'json');
         if (srcLangSelect.value) formData.append('language', srcLangSelect.value);
-
         const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
           method: 'POST',
           headers: { 'Authorization': `Bearer ${key}` },
@@ -397,9 +377,71 @@
         lastErr = data.error?.message || `HTTP ${res.status}`;
       }
     }
-    throw new Error(`聽寫額度暫滿: ${lastErr}`);
+    throw new Error(`Groq 聽寫額度暫滿: ${lastErr}`);
   }
-
+  // 聽寫引擎 2：Gemini 多模態音訊聽寫（不耗 Groq 額度）
+  async function transcribeWithGeminiPool(blob) {
+    const base64Audio = await blobToBase64(blob);
+    const cleanMime = mimeType.split(';')[0] || 'audio/webm';
+    const langMap = { ko: '韓文', en: '英文', ja: '日文' };
+    const langHint = langMap[srcLangSelect.value] || '原語言';
+    const prompt = `請聽寫這段語音中的${langHint}原文句子，只輸出聽到的文字本身，不要翻譯、不要加註解。如果沒有人聲或只有雜訊，請回傳空字串。`;
+    const keys = getGeminiKeys();
+    const startIdx = geminiKeyIdx++;
+    let lastErr = '';
+    for (let kOffset = 0; kOffset < keys.length; kOffset++) {
+      const gKey = keys[(startIdx + kOffset) % keys.length];
+      const gemModels = await getAllGeminiModels(gKey);
+      for (const model of gemModels) {
+        try {
+          const bodyPayload = {
+            contents: [{
+              parts: [
+                { text: prompt },
+                { inlineData: { mimeType: cleanMime, data: base64Audio } }
+              ]
+            }],
+            generationConfig: { temperature: 0.1 }
+          };
+          if (/2\.5|3\./.test(model)) {
+            bodyPayload.generationConfig.thinkingConfig = { thinkingBudget: 0 };
+          }
+          const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(gKey)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(bodyPayload)
+          });
+          const data = await res.json();
+          if (res.ok) {
+            const text = (data.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+            return text;
+          }
+          lastErr = data.error?.message || `HTTP ${res.status}`;
+        } catch (e) {
+          lastErr = e.message;
+        }
+      }
+    }
+    throw new Error(`Gemini 聽寫額度暫滿: ${lastErr}`);
+  }
+  async function transcribeAudioByChoice(blob, isFinal) {
+    const mode = sttEngineSelect.value;
+    if (mode === 'gemini') {
+      return await transcribeWithGeminiPool(blob);
+    }
+    if (mode === 'groq') {
+      return await transcribeWithGroqPool(blob, isFinal);
+    }
+    // auto：優先 Groq，失敗自動切換 Gemini
+    if (getGroqKeys().length) {
+      try {
+        return await transcribeWithGroqPool(blob, isFinal);
+      } catch (e) {
+        return await transcribeWithGeminiPool(blob);
+      }
+    }
+    return await transcribeWithGeminiPool(blob);
+  }
   // 呼叫單一 Gemini 模型串流翻譯
   async function tryGeminiStream(geminiKey, model, promptText, isFinal, card, transEl) {
     const controller = new AbortController();
@@ -413,24 +455,20 @@
       if (/2\.5|3\./.test(model)) {
         bodyPayload.generationConfig.thinkingConfig = { thinkingBudget: 0 };
       }
-
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(bodyPayload),
         signal: controller.signal
       });
-
       if (!res.ok) {
         clearTimeout(timer);
         return null; // 遇到 429 限流或無權限立刻返回 null，交棒給下一個模型
       }
-
       const reader = res.body.getReader();
       const decoder = new TextDecoder('utf-8');
       let fullText = '';
       let buffer = '';
-
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -442,7 +480,6 @@
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split('\n');
         buffer = lines.pop();
-
         for (const line of lines) {
           if (line.startsWith('data: ')) {
             const jsonStr = line.slice(6).trim();
@@ -466,7 +503,6 @@
       return null;
     }
   }
-
   // 呼叫單一 Groq 大模型串流翻譯（Gemini 全數滿載時的無縫備援）
   async function tryGroqStream(groqKey, model, systemPrompt, userPrompt, isFinal, card, transEl) {
     const controller = new AbortController();
@@ -486,17 +522,14 @@
         }),
         signal: controller.signal
       });
-
       if (!res.ok) {
         clearTimeout(timer);
         return null;
       }
-
       const reader = res.body.getReader();
       const decoder = new TextDecoder('utf-8');
       let fullText = '';
       let buffer = '';
-
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -508,7 +541,6 @@
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split('\n');
         buffer = lines.pop();
-
         for (const line of lines) {
           if (line.startsWith('data: ')) {
             const jsonStr = line.slice(6).trim();
@@ -534,21 +566,17 @@
       return null;
     }
   }
-
   // 跨平台總調度器：輪詢所有 Gemini Key & 模型 -> 自動無縫接力 Groq 大模型池
   async function translateWithMultiEngine(originalText, isFinal, card, transEl) {
     const contextBlock = historyPairs.length
       ? `【前文對話紀錄（僅供理解主詞與前後呼應，絕對不要重複翻譯）】\n` +
         historyPairs.slice(-4).map(p => `原文: ${p.orig}\n譯文: ${p.trans}`).join('\n') + `\n\n`
       : '';
-
     const systemPrompt = isFinal
       ? `你是一位頂尖即時同步口譯員。輸入來自語音辨識（ASR），口語收音偶爾會有同音錯字。請結合前文語境自動修正同音錯字、補齊省略主詞，翻成自然道地的台灣「繁體中文」。只輸出翻譯結果本身，不加解釋或括號。`
       : `即時口譯草稿員。這句話尚未講完，請先將目前聽到的部分翻成通順的台灣繁體中文（停在半句直接順著翻即可，勿腦補）。只輸出翻譯結果。`;
-
     const userPrompt = `${contextBlock}【最新發言原文】\n${originalText}`;
     const fullGeminiPrompt = `${systemPrompt}\n\n${userPrompt}`;
-
     // 1. 先輪詢所有 Gemini Key 與其底下的可用模型
     const gemKeys = getGeminiKeys();
     const startGemIdx = geminiKeyIdx++;
@@ -559,13 +587,11 @@
       const orderedModels = isFinal
         ? gemModels
         : [...gemModels].sort((a, b) => (/lite/.test(b) ? 1 : 0) - (/lite/.test(a) ? 1 : 0));
-
       for (const model of orderedModels) {
         const res = await tryGeminiStream(gKey, model, fullGeminiPrompt, isFinal, card, transEl);
         if (res) return res.aborted ? null : res;
       }
     }
-
     // 2. 若 Gemini 全部達到每分鐘 15 次上限，0.01 秒自動切到 Groq 帳號的大語言模型接力！
     const grqKeys = getGroqKeys();
     const startGrqIdx = groqKeyIdx++;
@@ -577,26 +603,20 @@
         if (res) return res.aborted ? null : res;
       }
     }
-
     throw new Error('所有平台免費額度暫時皆滿，請稍候 3 秒');
   }
-
   async function processSentence(blob, durationMs, isFinal, card, seq) {
     if (!isFinal) isDraftBusy = true;
-
     try {
-      const originalText = await transcribeWithGroqPool(blob, isFinal);
+      const originalText = await transcribeAudioByChoice(blob, isFinal);
       if (isWhisperHallucination(originalText, durationMs)) {
         if (isFinal && card.dataset.finalized !== 'true') card.remove();
         return;
       }
-
       if (!isFinal && card.dataset.finalized === 'true') return;
-
       card.style.display = 'block';
       const origEl = card.querySelector('.orig');
       const transEl = card.querySelector('.trans');
-
       if (!isFinal) {
         origEl.innerHTML = `${escapeHtml(originalText)}<span class="badge">草稿修正中</span>`;
         await translateWithMultiEngine(originalText, false, card, transEl);
@@ -604,7 +624,6 @@
         card.dataset.finalized = 'true';
         card.classList.remove('draft');
         origEl.textContent = originalText;
-
         finalQueue = finalQueue.then(async () => {
           try {
             const result = await translateWithMultiEngine(originalText, true, card, transEl);
@@ -630,7 +649,6 @@
       if (!isFinal) isDraftBusy = false;
     }
   }
-
   function escapeHtml(str) {
     return str.replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
   }
