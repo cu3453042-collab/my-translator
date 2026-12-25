@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>AI 跨平台多模型口譯機（省額度優化版）</title>
+  <title>AI 跨平台多模型口譯機</title>
   <style>
     :root { --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --sub: #94a3b8; --accent: #38bdf8; --gemini: #a855f7; --danger: #ef4444; }
     * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
@@ -12,7 +12,7 @@
     input, select { background: var(--bg); color: var(--text); border: 1px solid #475569; padding: 7px 9px; border-radius: 8px; font-size: 13px; }
     .key-row { display: flex; gap: 6px; width: 100%; }
     .key-row input { flex: 1; min-width: 0; }
-    select { flex: 1; min-width: 110px; }
+    select { flex: 1; }
     #status { padding: 6px 14px; font-size: 12px; color: var(--accent); background: #020617; display: flex; justify-content: space-between; }
     #log { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
     .msg { background: var(--card); padding: 12px 14px; border-radius: 12px; border-left: 4px solid var(--gemini); transition: all 0.2s ease; }
@@ -43,18 +43,14 @@
     <option value="ja">日文 → 繁中</option>
   </select>
   <select id="noiseGate">
-    <option value="22">人聲靈敏度：中（省額度推薦）</option>
-    <option value="30">人聲靈敏度：低（現場吵雜）</option>
     <option value="16">人聲靈敏度：高（防漏句）</option>
-  </select>
-  <select id="quotaMode">
-    <option value="eco">模式：省額度（講完再翻）</option>
-    <option value="fast">模式：即時草稿（耗額度）</option>
+    <option value="22">人聲靈敏度：中（一般室內）</option>
+    <option value="30">人聲靈敏度：低（現場吵雜）</option>
   </select>
 </header>
 
 <div id="status">
-  <span id="statusText">待機中（Gemini + Groq 省額度輪替版）</span>
+  <span id="statusText">待機中（Gemini + Groq 跨平台自動交替版）</span>
   <span id="volMeter">人聲能量: 0</span>
 </div>
 
@@ -70,7 +66,6 @@
   const geminiKeyInput = document.getElementById('geminiKey');
   const srcLangSelect = document.getElementById('srcLang');
   const noiseGateSelect = document.getElementById('noiseGate');
-  const quotaModeSelect = document.getElementById('quotaMode');
   const toggleBtn = document.getElementById('toggleBtn');
   const clearBtn = document.getElementById('clearBtn');
   const statusText = document.getElementById('statusText');
@@ -97,6 +92,20 @@
   function getGeminiKeys() {
     return geminiKeyInput.value.split(',').map(k => k.trim()).filter(Boolean);
   }
+  function nextGroqKey() {
+    const keys = getGroqKeys();
+    if (!keys.length) return '';
+    const k = keys[groqKeyIdx % keys.length];
+    groqKeyIdx++;
+    return k;
+  }
+  function nextGeminiKey() {
+    const keys = getGeminiKeys();
+    if (!keys.length) return '';
+    const k = keys[geminiKeyIdx % keys.length];
+    geminiKeyIdx++;
+    return k;
+  }
 
   let isRunning = false;
   let audioCtx, analyser, mediaStream, mediaRecorder;
@@ -117,11 +126,10 @@
   let cachedGroqChatModels = null;
   let finalQueue = Promise.resolve();
 
-  // === 省額度關鍵參數 ===
   const SLICE_MS = 200;
-  const PAUSE_END_MS = 1200;      // 停頓 1.2 秒才切句，避免喘氣就切斷浪費額度
-  const DRAFT_INTERVAL = 6000;    // 即使開啟草稿模式，也拉長到 6 秒才更新一次
-  const MAX_SENTENCE_MS = 25000;  // 單句最長累積 25 秒再送出，長段發言只花 1 次額度
+  const PAUSE_END_MS = 650;
+  const DRAFT_INTERVAL = 3500;   // 講長句超過 3.5 秒先出草稿，減少頻繁請求觸發限流
+  const MAX_SENTENCE_MS = 10000;
 
   clearBtn.onclick = () => { logDiv.innerHTML = ''; historyPairs = []; currentCard = null; };
 
@@ -133,6 +141,7 @@
     else await startRecording();
   };
 
+  // 查詢所有可用的 Gemini 文字模型（不限單一版本，全部納入輪替池）
   async function getAllGeminiModels(key) {
     if (cachedGeminiModels && cachedGeminiModels.length) return cachedGeminiModels;
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`);
@@ -144,6 +153,7 @@
       .map(m => m.name.replace('models/', ''))
       .filter(id => /gemini/i.test(id) && !/image|audio|tts|thinking|embedding|aqa|pro-vision/i.test(id));
 
+    // 優先排序：2.5-flash -> 各版 flash-lite -> 其他 flash
     models.sort((a, b) => {
       const score = id => {
         if (/2\.5-flash$/.test(id)) return 1;
@@ -158,6 +168,7 @@
     return cachedGeminiModels;
   }
 
+  // 查詢你 Groq 帳號有權限使用的文字大模型（作為 Gemini 滿載時的自動備援引擎）
   async function getAllGroqChatModels(key) {
     if (cachedGroqChatModels && cachedGroqChatModels.length) return cachedGroqChatModels;
     try {
@@ -279,7 +290,7 @@
   function triggerDraftUpdate(spokeDuration) {
     if (!headerChunk || activeSpeechChunks.length < 4 || isDraftBusy) return;
     const snapshotBlob = new Blob([headerChunk, ...activeSpeechChunks], { type: mimeType });
-    if (snapshotBlob.size < 3500) return;
+    if (snapshotBlob.size < 2500) return;
 
     if (!currentCard) {
       currentCard = createSentenceCard(true);
@@ -300,8 +311,7 @@
     currentCard = null;
     const seq = sentenceSeq++;
 
-    // 過濾掉咳嗽、短促雜音，避免白白消耗 Groq 額度
-    if (finalBlob.size > 3500 && spokeDuration > 900) {
+    if (finalBlob.size > 2000 && spokeDuration > 550) {
       processSentence(finalBlob, spokeDuration, true, cardToFinalize, seq);
     } else if (cardToFinalize.dataset.finalized !== 'true') {
       cardToFinalize.remove();
@@ -333,9 +343,9 @@
       const spokeFor = now - speechStart;
 
       if (silentFor > PAUSE_END_MS || spokeFor > MAX_SENTENCE_MS) {
-        statusText.textContent = '辨識翻譯中...';
+        statusText.textContent = '句尾精修定稿中...';
         finalizeSentence(spokeFor);
-      } else if (quotaModeSelect.value === 'fast' && now - lastDraftTime > DRAFT_INTERVAL && !isDraftBusy) {
+      } else if (now - lastDraftTime > DRAFT_INTERVAL && !isDraftBusy) {
         lastDraftTime = now;
         statusText.textContent = '長句即時預覽中...';
         triggerDraftUpdate(spokeFor);
@@ -358,12 +368,14 @@
     return false;
   }
 
-  // 聽寫引擎：固定使用 whisper-large-v3-turbo 輪詢多把 Groq Key，減少重複撞上限
+  // 聽寫引擎：輪詢所有 Groq Key × 雙 Whisper 模型
   async function transcribeWithGroqPool(blob, isFinal) {
     const filename = mimeType.includes('mp4') ? 'audio.mp4' : 'audio.webm';
     const keys = getGroqKeys();
     const startIdx = groqKeyIdx++;
-    const sttModels = ['whisper-large-v3-turbo'];
+    const sttModels = isFinal
+      ? ['whisper-large-v3', 'whisper-large-v3-turbo']
+      : ['whisper-large-v3-turbo', 'whisper-large-v3'];
 
     let lastErr = '';
     for (let kOffset = 0; kOffset < keys.length; kOffset++) {
@@ -388,6 +400,7 @@
     throw new Error(`聽寫額度暫滿: ${lastErr}`);
   }
 
+  // 呼叫單一 Gemini 模型串流翻譯
   async function tryGeminiStream(geminiKey, model, promptText, isFinal, card, transEl) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
@@ -410,7 +423,7 @@
 
       if (!res.ok) {
         clearTimeout(timer);
-        return null;
+        return null; // 遇到 429 限流或無權限立刻返回 null，交棒給下一個模型
       }
 
       const reader = res.body.getReader();
@@ -454,6 +467,7 @@
     }
   }
 
+  // 呼叫單一 Groq 大模型串流翻譯（Gemini 全數滿載時的無縫備援）
   async function tryGroqStream(groqKey, model, systemPrompt, userPrompt, isFinal, card, transEl) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
@@ -521,6 +535,7 @@
     }
   }
 
+  // 跨平台總調度器：輪詢所有 Gemini Key & 模型 -> 自動無縫接力 Groq 大模型池
   async function translateWithMultiEngine(originalText, isFinal, card, transEl) {
     const contextBlock = historyPairs.length
       ? `【前文對話紀錄（僅供理解主詞與前後呼應，絕對不要重複翻譯）】\n` +
@@ -534,11 +549,13 @@
     const userPrompt = `${contextBlock}【最新發言原文】\n${originalText}`;
     const fullGeminiPrompt = `${systemPrompt}\n\n${userPrompt}`;
 
+    // 1. 先輪詢所有 Gemini Key 與其底下的可用模型
     const gemKeys = getGeminiKeys();
     const startGemIdx = geminiKeyIdx++;
     for (let kOffset = 0; kOffset < gemKeys.length; kOffset++) {
       const gKey = gemKeys[(startGemIdx + kOffset) % gemKeys.length];
       const gemModels = await getAllGeminiModels(gKey);
+      // 草稿優先挑 lite 模型把主力額度留給定稿
       const orderedModels = isFinal
         ? gemModels
         : [...gemModels].sort((a, b) => (/lite/.test(b) ? 1 : 0) - (/lite/.test(a) ? 1 : 0));
@@ -549,6 +566,7 @@
       }
     }
 
+    // 2. 若 Gemini 全部達到每分鐘 15 次上限，0.01 秒自動切到 Groq 帳號的大語言模型接力！
     const grqKeys = getGroqKeys();
     const startGrqIdx = groqKeyIdx++;
     for (let kOffset = 0; kOffset < grqKeys.length; kOffset++) {
